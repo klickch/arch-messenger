@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f1115" />
+  <title>ArchMessenger</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            arch: {
+              dark: "#0f1115",
+              panel: "#161920",
+              blue: "#1793d1",
+              blueHover: "#12739b",
+              muted: "#94a3b8",
+            },
+          },
+          fontFamily: {
+            sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+  <!-- Firebase SDK v10+ через CDN gstatic.com (без сборщиков) -->
+  <script type="module" src="./js/firebase.js"></script>
+  <script type="module" src="./js/auth.js"></script>
+  <script type="module" src="./js/utils.js"></script>
+  <script type="module" src="./js/sound.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body class="bg-arch-dark text-white antialiased selection:bg-arch-blue selection:text-white font-sans overflow-x-hidden">
+
+  <!-- ===== АУТЕНТИФИКАЦИЯ (полный экран) ===== -->
+  <div id="view-auth" class="min-h-screen flex items-center justify-center bg-arch-dark p-4 sm:p-8">
+    <div class="w-full max-w-md bg-arch-panel rounded-2xl shadow-2xl border border-white/5 p-8">
+      <div class="flex justify-center mb-6">
+        <div class="w-16 h-16 bg-arch-blue rounded-2xl flex items-center justify-center text-white shadow-arch">
+          <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 12c0 5.523-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2 22 6.477 22 12z"></path>
+            <path d="M12 2a10 10 0 0 0-5.33 18.66M12 2a10 10 0 0 1 5.33 18.66"></path>
+          </svg>
+        </div>
+      </div>
+      <h1 class="text-2xl font-bold text-center mb-2">ArchMessenger</h1>
+      <p class="text-arch-muted text-center mb-8">Безопасный мессенджер на Firebase</p>
+
+      <form id="form-login" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium text-arch-muted mb-1">Email</label>
+          <input type="email" id="login-email" required class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all" placeholder="you@archlinux.org" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-arch-muted mb-1">Пароль</label>
+          <input type="password" id="login-password" required class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all" placeholder="••••••••" />
+        </div>
+        <button type="submit" class="w-full bg-arch-blue hover:bg-arch-blueHover text-white font-semibold py-3 rounded-lg transition-all shadow-arch-sm">Войти</button>
+      </form>
+      <p class="text-center text-arch-muted text-sm mt-6">Нет аккаунта?</p>
+      <button id="btn-show-register" class="w-full text-arch-blue text-sm font-medium hover:underline transition-colors">Создать аккаунт</button>
+    </div>
+  </div>
+
+  <div id="view-register" class="hidden min-h-screen flex items-center justify-center bg-arch-dark p-4 sm:p-8">
+    <div class="w-full max-w-md bg-arch-panel rounded-2xl shadow-2xl border border-white/5 p-8">
+      <button id="btn-back-login" class="text-arch-muted text-sm hover:text-white mb-4 flex items-center gap-1.5 transition-colors">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+        Назад
+      </button>
+      <h1 class="text-2xl font-bold text-center mb-2">Регистрация</h1>
+      <p class="text-arch-muted text-center mb-8">Присоединяйтесь к ArchMessenger</p>
+      <form id="form-register" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium text-arch-muted mb-1">Имя пользователя</label>
+          <input type="text" id="reg-name" required class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all" placeholder="ArchUser" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-arch-muted mb-1">Email</label>
+          <input type="email" id="reg-email" required class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all" placeholder="you@archlinux.org" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-arch-muted mb-1">Пароль</label>
+          <input type="password" id="reg-password" required class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all" placeholder="••••••••" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-arch-muted mb-1">Инвайт-код</label>
+          <input type="text" id="reg-invite" required maxlength="20" class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all uppercase tracking-wide" placeholder="arch2026" />
+        </div>
+        <button type="submit" class="w-full bg-arch-blue hover:bg-arch-blueHover text-white font-semibold py-3 rounded-lg transition-all shadow-arch-sm">Зарегистрироваться</button>
+      </form>
+      <p class="text-center text-arch-muted text-sm mt-6">Уже есть аккаунт?</p>
+      <button id="btn-show-login" class="w-full text-arch-blue text-sm font-medium hover:underline transition-colors">Войти</button>
+    </div>
+  </div>
+
+  <!-- ===== ОСНОВНОЕ ПРИЛОЖЕНИЕ (после входа) ===== -->
+  <div id="app-main" class="hidden h-screen flex flex-col bg-arch-dark">
+
+    <!-- Десктоп. заголовок -->
+    <header class="hidden md:flex shrink-0 bg-arch-panel border-b border-white/5 px-6 py-3.5 items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 bg-arch-blue rounded-xl flex items-center justify-center text-white font-bold text-lg shadow-arch">A</div>
+        <div>
+          <div class="font-bold text-lg tracking-tight">ArchMessenger</div>
+          <div id="desktop-user-status" class="text-xs text-arch-muted">Загрузка…</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-profile" class="text-arch-muted hover:text-white transition-colors p-1.5 rounded-lg hover:bg-white/5" title="Профиль">
+          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+        </button>
+        <button id="btn-logout" class="bg-white/5 hover:bg-white/10 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">Выход</button>
+      </div>
+    </header>
+
+    <!-- Мобильный заголовок -->
+    <header class="md:hidden shrink-0 bg-arch-panel border-b border-white/5 px-4 py-3 flex items-center justify-between z-20">
+      <div id="mobile-header-left" class="flex items-center gap-2">
+        <button id="btn-mobile-menu" class="text-arch-muted hover:text-white p-1.5 rounded-lg hover:bg-white/5">
+          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+        <div class="flex items-center gap-2">
+          <div class="w-8 h-8 bg-arch-blue rounded-lg flex items-center justify-center text-white font-bold text-sm shadow-arch-sm">A</div>
+          <div>
+            <div class="font-bold text-sm">ArchMessenger</div>
+            <div id="mobile-user-status" class="text-xs text-arch-muted">Загрузка…</div>
+          </div>
+        </div>
+      </div>
+      <button id="btn-mobile-logout" class="bg-white/5 hover:bg-white/10 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition-colors">Выход</button>
+    </header>
+
+    <div class="flex-1 relative overflow-hidden">
+      <!-- Панель списка чатов (мобил.) -->
+      <div id="panel-list" class="flex flex-col h-full bg-arch-dark border-r border-white/5 z-10 md:hidden">
+        <div class="px-4 py-3 border-b border-white/5">
+          <h2 class="font-semibold text-lg">Чаты</h2>
+          <p class="text-xs text-arch-muted mt-0.5">Выберите беседу</p>
+        </div>
+        <div class="flex-1 overflow-y-auto p-4 space-y-3">
+          <div class="flex items-center justify-between mb-3">
+            <span class="text-xs text-arch-muted flex items-center gap-1.5">
+              <span class="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse"></span>
+              Онлайн: <span id="online-count-mobile">0</span>
+            </span>
+          </div>
+          <button id="btn-new-dm" class="w-full flex items-center justify-center gap-2 text-sm font-medium text-arch-blue bg-white/5 hover:bg-white/10 rounded-lg px-3 py-2.5 transition-colors border border-white/5">
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            Написать пользователю
+          </button>
+          <div id="users-section" class="mt-4 space-y-2">
+            <div class="text-xs font-semibold text-arch-muted uppercase tracking-wider mb-2 px-1">Участники</div>
+            <div id="users-list-mobile" class="space-y-1.5"></div>
+          </div>
+          <div id="chats-list-mobile" class="space-y-2"></div>
+        </div>
+      </div>
+
+      <!-- Панель списка чатов (десктоп) -->
+      <aside id="panel-list-desktop" class="hidden md:flex w-96 flex-col bg-arch-panel border-r border-white/5">
+        <div class="p-5 border-b border-white/5 shrink-0">
+          <h2 class="font-semibold text-lg">Чаты</h2>
+          <p class="text-xs text-arch-muted mt-0.5">ArchLinux стиль</p>
+          <div class="mt-3 flex items-center gap-1.5 text-xs">
+            <span class="w-1.5 h-1.5 rounded-full bg-green-400"></span>
+            <span id="online-count-desktop">0</span> онлайн
+          </div>
+        </div>
+        <div class="flex-1 overflow-y-auto p-4 space-y-2">
+          <div id="chats-list-desktop" class="space-y-2"></div>
+          <div class="mt-6 border-t border-white/5 pt-4">
+            <div class="text-xs font-semibold text-arch-muted uppercase tracking-wider mb-3">Участники</div>
+            <div id="users-list-desktop" class="space-y-1.5"></div>
+          </div>
+        </div>
+        <div class="p-4 border-t border-white/5 shrink-0">
+          <button id="btn-new-dm-desktop" class="w-full flex items-center justify-center gap-2 text-sm font-medium text-arch-blue bg-white/5 hover:bg-white/10 rounded-lg px-3 py-2 transition-colors border border-white/5">
+            Новый ЛС
+          </button>
+        </div>
+      </aside>
+
+      <!-- Панель чата -->
+      <div id="panel-chat" class="flex-1 flex flex-col min-w-0 bg-arch-dark">
+        <header id="chat-header" class="shrink-0 bg-arch-panel border-b border-white/5 px-4 py-3.5 flex items-center justify-between z-10 md:hidden">
+          <button id="btn-back-to-chats" class="text-arch-muted hover:text-white flex items-center gap-2 transition-colors">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            Назад
+          </button>
+          <div class="flex-1 min-w-0">
+            <div id="chat-title-mobile" class="font-semibold text-lg truncate">Чат</div>
+            <div id="chat-subtitle-mobile" class="text-xs text-arch-muted truncate">—</div>
+          </div>
+          <div class="w-8"></div>
+        </header>
+
+        <main class="flex-1 overflow-y-auto relative min-w-0" id="chat-main">
+          <div id="messages-scroll" class="p-4 md:p-6 scroll-smooth">
+            <div class="flex flex-col gap-3" id="messages-list"></div>
+            <div id="empty-chat" class="absolute inset-0 flex flex-col items-center justify-center text-arch-muted pointer-events-none">
+              <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="mb-3 opacity-40"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><polyline points="7 10 12 15 15 10"></polyline></svg>
+              <p class="text-sm">Сообщений пока нет. Напишите первое!</p>
+            </div>
+          </div>
+        </main>
+
+        <div class="shrink-0 bg-arch-panel border-t border-white/5 px-4 md:px-6 pb-2 pt-3 z-20">
+          <div class="flex items-end gap-2">
+            <label class="cursor-pointer p-1.5 rounded-lg hover:bg-white/5 hover:text-arch-blue transition-colors text-arch-muted" title="Прикрепить изображение">
+              <input type="file" id="file-input" accept="image/*" class="hidden" />
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+            </label>
+            <div class="flex-1">
+              <input type="text" id="message-input" class="w-full bg-arch-dark border border-white/10 rounded-xl px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all" placeholder="Сообщение…" />
+            </div>
+            <button id="btn-send" class="bg-arch-blue hover:bg-arch-blueHover text-white px-5 py-3 rounded-xl font-semibold transition-all shadow-arch-sm disabled:opacity-50 disabled:cursor-not-allowed">Отправить</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Уведомление о новом сообщении -->
+  <div id="msg-notice" class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-arch-panel border border-white/10 rounded-xl px-5 py-3 shadow-2xl text-sm opacity-0 pointer-events-none transition-opacity duration-300 z-50">
+    <span class="text-arch-muted">Новое сообщение в </span>
+    <span id="notice-chat" class="font-medium text-arch-blue"></span>
+  </div>
+
+  <div id="toast" class="fixed bottom-4 right-4 bg-arch-panel border border-white/10 rounded-xl px-4 py-3 shadow-2xl text-sm text-arch-muted transform translate-y-20 opacity-0 transition-all duration-300 z-50"></div>
+
+</body>
+</html>

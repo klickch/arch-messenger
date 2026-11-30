@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1793d1"/>
+      <stop offset="100%" stop-color="#0b5ed6"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#0f1115" rx="160"/>
+  <!-- Арка (в стиле Arch Linux) -->
+  <path d="M250 900 V340 Q250 220 340 220 H684 Q774 220 774 340 V900" fill="none" stroke="url(#grad)" stroke-width="92" stroke-linecap="round"/>
+  <!-- Буква A -->
+  <path d="M460 750 L512 450 L564 750 Z M488 580 H536" fill="#1793d1"/>
+</svg>

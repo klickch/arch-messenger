@@ -1,0 +1,55 @@
+/* ArchMessenger — кастомные стили */
+* { box-sizing: border-box; }
+
+html,
+body {
+  margin: 0;
+}
+
+body {
+  background-color: #0f1115;
+  color: #ffffff;
+  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+}
+
+input::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* Скроллбары */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* Тени в стиле Arch Linux */
+.shadow-arch { box-shadow: 0 0 20px rgba(23, 147, 209, 0.35); }
+.shadow-arch-sm { box-shadow: 0 0 15px rgba(23, 147, 209, 0.25); }
+.shadow-arch-msg { box-shadow: 0 0 15px rgba(23, 147, 209, 0.35); }
+
+/* Появление сообщения */
+.msg-enter {
+  animation: msgFadeIn 0.25s ease-out forwards;
+  opacity: 0;
+}
+@keyframes msgFadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+button:focus-visible {
+  outline: 2px solid #1793d1;
+  outline-offset: 2px;
+}

@@ -1,0 +1,25 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Профили видят все авторизованные участники, но править может только владелец
+    match /users/{userId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Чаты доступны всем авторизованным участникам
+    match /chats/{chatId} {
+      allow read, create, update, delete: if request.auth != null;
+    }
+
+    // Сообщения — читать и писать могут авторизованные участники
+    match /chats/{chatId}/messages/{messageId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.auth.uid == request.resource.data.senderId;
+      allow update, delete: if request.auth != null
+        && request.auth.uid == resource.data.senderId;
+    }
+  }
+}
