@@ -80,6 +80,10 @@ window.addEventListener("arch:auth", (e) => {
   initUsers();
   initChats();
   setupMobile();
+  // На десктопе сразу показываем окно чата, на мобильных — только список
+  if (window.innerWidth >= 768) {
+    panelChat.classList.remove("hidden");
+  }
 });
 
 window.addEventListener("arch:unauth", () => {
@@ -279,8 +283,8 @@ function statusText(uid) {
 
 function setMobileChatMode(inChat) {
   const isMobile = window.innerWidth < 768;
-  if (!isMobile) return;
   const btnBack = document.getElementById("btn-back-to-chats");
+  if (!isMobile) return;
   if (inChat) {
     panelList.classList.add("hidden");
     panelChat.classList.remove("hidden");
@@ -289,6 +293,11 @@ function setMobileChatMode(inChat) {
     panelList.classList.remove("hidden");
     panelChat.classList.add("hidden");
     btnBack.classList.add("hidden");
+    if (msgUnsub) { msgUnsub(); msgUnsub = null; }
+    messagesList.innerHTML = "";
+    emptyChat.classList.add("hidden");
+    chatTitleMobile.textContent = "\u0427\u0430\u0442";
+    chatSubtitleMobile.textContent = "\u2014";
   }
 }
 
@@ -353,7 +362,7 @@ function renderMessages(snap) {
     el.innerHTML = `
       ${!mine ? `<div class="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-[10px] font-bold shrink-0">${avatarLetter(senderName)}</div>` : ""}
       <div class="max-w-[72%] md:max-w-[70%]">
-        <div class="text-xs ${mine ? "text-right" : ""} text-arch-muted mb-1">${!mine ? escapeHtml(senderName) + " " : ""}${time}${mine ? " \u2022 " + time : ""}</div>
+        <div class="text-xs ${mine ? "text-right" : ""} text-arch-muted mb-1">${!mine ? escapeHtml(senderName) + " " : ""}${time}</div>
         <div class="${bubbleClass}">${content}</div>
         ${mine ? `<div class="text-[10px] text-right text-arch-muted mt-0.5">\u2714</div>` : ""}
       </div>
@@ -477,16 +486,9 @@ function setupMobile() {
   const btnBack = document.getElementById("btn-back-to-chats");
   btnMobileMenu.addEventListener("click", () => {
     const inChat = !panelChat.classList.contains("hidden");
-    if (inChat) panelList.classList.toggle("hidden");
+    if (inChat) setMobileChatMode(false);
   });
-  btnBack.addEventListener("click", () => {
-    setMobileChatMode(false);
-    if (msgUnsub) { msgUnsub(); msgUnsub = null; }
-    messagesList.innerHTML = "";
-    emptyChat.classList.add("hidden");
-    chatTitleMobile.textContent = "\u0427\u0430\u0442";
-    chatSubtitleMobile.textContent = "\u2014";
-  });
+  btnBack.addEventListener("click", () => setMobileChatMode(false));
   btnNewDM.addEventListener("click", () => setMobileChatMode(false));
   btnNewDMDesktop.addEventListener("click", () => setMobileChatMode(false));
 }
