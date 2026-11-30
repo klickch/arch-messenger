@@ -93,7 +93,7 @@
         </div>
         <div>
           <label class="block text-sm font-medium text-arch-muted mb-1">Инвайт-код</label>
-          <input type="text" id="reg-invite" required maxlength="20" class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all uppercase tracking-wide" placeholder="arch2026" />
+          <input type="password" id="reg-invite" required maxlength="20" class="w-full bg-arch-dark border border-white/10 rounded-lg px-4 py-3 text-white focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition-all uppercase tracking-wide" placeholder="Введите инвайт-код" />
         </div>
         <button type="submit" class="w-full bg-arch-blue hover:bg-arch-blueHover text-white font-semibold py-3 rounded-lg transition-all shadow-arch-sm">Зарегистрироваться</button>
       </form>
@@ -103,7 +103,7 @@
   </div>
 
   <!-- ===== ОСНОВНОЕ ПРИЛОЖЕНИЕ (после входа) ===== -->
-  <div id="app-main" class="hidden h-screen flex flex-col bg-arch-dark">
+  <div id="app-main" class="hidden flex flex-col bg-arch-dark">
 
     <!-- Десктоп. заголовок -->
     <header class="hidden md:flex shrink-0 bg-arch-panel border-b border-white/5 px-6 py-3.5 items-center justify-between">
@@ -139,9 +139,9 @@
       <button id="btn-mobile-logout" class="bg-white/5 hover:bg-white/10 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition-colors">Выход</button>
     </header>
 
-    <div class="flex-1 relative overflow-hidden">
+    <div class="flex-1 h-full flex overflow-hidden">
       <!-- Панель списка чатов (мобил.) -->
-      <div id="panel-list" class="flex flex-col h-full bg-arch-dark border-r border-white/5 z-10 md:hidden">
+      <div id="panel-list" class="w-full h-full flex flex-col bg-arch-dark border-r border-white/5 z-10 md:hidden">
         <div class="px-4 py-3 border-b border-white/5">
           <h2 class="font-semibold text-lg">Чаты</h2>
           <p class="text-xs text-arch-muted mt-0.5">Выберите беседу</p>
@@ -166,7 +166,7 @@
       </div>
 
       <!-- Панель списка чатов (десктоп) -->
-      <aside id="panel-list-desktop" class="hidden md:flex w-96 flex-col bg-arch-panel border-r border-white/5">
+      <aside id="panel-list-desktop" class="hidden md:flex w-80 shrink-0 h-full flex-col bg-arch-panel border-r border-white/5">
         <div class="p-5 border-b border-white/5 shrink-0">
           <h2 class="font-semibold text-lg">Чаты</h2>
           <p class="text-xs text-arch-muted mt-0.5">ArchLinux стиль</p>
@@ -190,9 +190,9 @@
       </aside>
 
       <!-- Панель чата -->
-      <div id="panel-chat" class="flex-1 flex flex-col min-w-0 bg-arch-dark">
+      <div id="panel-chat" class="hidden flex-1 flex flex-col h-full min-w-0 bg-arch-dark">
         <header id="chat-header" class="shrink-0 bg-arch-panel border-b border-white/5 px-4 py-3.5 flex items-center justify-between z-10 md:hidden">
-          <button id="btn-back-to-chats" class="text-arch-muted hover:text-white flex items-center gap-2 transition-colors">
+          <button id="btn-back-to-chats" class="hidden text-arch-muted hover:text-white flex items-center gap-2 transition-colors">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
             Назад
           </button>
