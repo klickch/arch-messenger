@@ -6,8 +6,8 @@ import {
   updateProfile,
   onAuthStateChanged,
   signOut,
-} from "https://gstatic.com";
-import { setDoc, doc, serverTimestamp } from "https://gstatic.com";
+} from "https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js";
+import { setDoc, doc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
 
 export let currentUser = null;
 export { auth, db };
