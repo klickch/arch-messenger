@@ -1,4 +1,4 @@
-const CACHE_NAME = "archmessenger-v4";
+const CACHE_NAME = "archmessenger-v5";
 const ASSETS = [
   "./",
   "./index.html",
@@ -40,6 +40,13 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+
+  // Пропускаем мимо все запросы к Firebase, Google APIs, TURN/STUN и любые не-GET запросы
+  if (url.origin !== self.location.origin || event.request.method !== "GET") {
+    return;
+  }
+
   // Навигацию всегда пробуем взять из сети, чтобы обновления
   // index.html подхватывались сразу; офлайн — из кэша.
   if (event.request.mode === "navigate") {
@@ -48,7 +55,15 @@ self.addEventListener("fetch", (event) => {
     );
     return;
   }
+
+  // Для локальных скриптов/стилей: сначала сеть (чтобы обновления сразу доходили), при офлайне — кэш
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((res) => {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
