@@ -11,4 +11,4 @@ export const firebaseConfig = {
 };
 
 // Секретный код для регистрации (можешь поменять на свой)
-export const INVITE_CODE = "arch2026";
+export const INVITE_CODE = "KLCH-ARCH-7573";
