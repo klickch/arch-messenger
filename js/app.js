@@ -11,6 +11,7 @@ import {
 import { signOut, updateProfile } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js";
 import { compressImage } from "./utils.js";
 import { playNotifySound } from "./sound.js";
+import { setCallPeer, startCall, endCall } from "./calls.js";
 import {
   collection,
   doc,
@@ -26,6 +27,7 @@ import {
   orderBy,
   limit,
   arrayUnion,
+  arrayRemove,
 } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
 
 // ---------- DOM ----------
@@ -61,6 +63,9 @@ const btnBackChats = $("btn-back-to-chats");
 const chatAvatar = $("chat-avatar");
 const chatTitle = $("chat-title");
 const chatSubtitle = $("chat-subtitle");
+const chatCallActions = $("chat-call-actions");
+const btnAudioCall = $("btn-audio-call");
+const btnVideoCall = $("btn-video-call");
 
 const chatMain = $("chat-main");
 const messagesList = $("messages-list");
@@ -112,6 +117,9 @@ const chatsMap = new Map();
 const partnerProfiles = new Map();
 const partnerSubs = new Map();
 const chatLastSeen = new Map();
+const messagesCache = new Map();
+
+const REACTIONS = ["👍", "❤️", "🔥", "😂", "😮", "😢"];
 
 const AVATAR_COLORS = ["#1793d1", "#2b5278", "#e17076", "#7bc862", "#e5ca77", "#a695e7", "#ee7aae", "#6ec9cb"];
 let pendingAvatarColor = "#1793d1";
@@ -120,6 +128,7 @@ let toastTimer = null;
 
 const ICON_EDIT = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>';
 const ICON_DEL = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+const ICON_SMILE = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>';
 
 // ---------- Утилиты ----------
 function escapeHtml(s) {
@@ -398,10 +407,12 @@ async function openChat(chatId, type, members) {
   }
 
   if (msgUnsub) { msgUnsub(); msgUnsub = null; }
+  messagesCache.clear();
   let first = true;
   const q = query(collection(db, "chats", chatId, "messages"), orderBy("createdAt", "asc"), limit(200));
   msgUnsub = onSnapshot(q, (snap) => {
-    renderMessages(snap);
+    const nearBottom = chatMain.scrollHeight - chatMain.scrollTop - chatMain.clientHeight < 160;
+    renderMessages(snap, first || nearBottom);
     if (!first) {
       snap.docChanges().forEach((ch) => {
         if (ch.type === "added" && document.hidden) {
@@ -433,6 +444,8 @@ function updateChatHeader() {
     chatAvatar.style.background = "#2b5278";
     chatTitle.textContent = "General";
     chatSubtitle.textContent = "Общий чат";
+    chatCallActions.classList.add("hidden");
+    setCallPeer(null);
     return;
   }
   const other = currentChatMembers.find((m) => m !== myUid);
@@ -444,6 +457,8 @@ function updateChatHeader() {
   chatAvatar.style.background = avatarColor(p, other);
   chatTitle.textContent = name;
   chatSubtitle.textContent = [uname, status].filter(Boolean).join(" · ");
+  chatCallActions.classList.remove("hidden");
+  if (other) setCallPeer({ uid: other, name, color: avatarColor(p, other) });
 }
 
 // ---------- Мобильная навигация ----------
@@ -465,20 +480,64 @@ function setMobileChatMode(inChat) {
     chatPlaceholder.classList.remove("hidden");
     editBanner.classList.add("hidden");
     emptyChat.classList.add("hidden");
+    chatCallActions.classList.add("hidden");
+    setCallPeer(null);
     editingMessageId = null;
+    messagesCache.clear();
     messagesList.innerHTML = "";
     renderChats();
   }
 }
 
 // ---------- Сообщения ----------
-function renderMessages(snap) {
+function reactionsHtml(reactions) {
+  if (!reactions || typeof reactions !== "object") return "";
+  const chips = [];
+  REACTIONS.forEach((emoji) => {
+    const arr = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
+    if (!arr.length) return;
+    const mine = arr.includes(myUid);
+    chips.push(
+      `<button type="button" class="reaction-chip${mine ? " mine" : ""}" data-emoji="${emoji}" aria-pressed="${mine}" title="Реакция ${emoji}">` +
+      `<span>${emoji}</span><span class="reaction-count">${arr.length}</span></button>`
+    );
+  });
+  return chips.length ? `<div class="msg-reactions">${chips.join("")}</div>` : "";
+}
+
+function pickerHtml(mine) {
+  return `<div class="reaction-picker ${mine ? "picker-right" : "picker-left"}">` +
+    REACTIONS.map((emoji) =>
+      `<button type="button" class="reaction-pick" data-emoji="${emoji}" title="${emoji}" aria-label="Реакция ${emoji}">${emoji}</button>`
+    ).join("") +
+    `</div>`;
+}
+
+function closePickers(exceptRow) {
+  document.querySelectorAll(".msg-row.picker-open, .msg-row.actions-open").forEach((r) => {
+    if (r !== exceptRow) r.classList.remove("picker-open", "actions-open");
+  });
+}
+
+// Если панель реакций не помещается над сообщением — показываем её снизу.
+function positionPicker(row) {
+  const picker = row.querySelector(".reaction-picker");
+  if (!picker) return;
+  picker.classList.remove("picker-below");
+  const rect = picker.getBoundingClientRect();
+  const topLimit = chatMain.getBoundingClientRect().top + 4;
+  if (rect.top < topLimit) picker.classList.add("picker-below");
+}
+
+function renderMessages(snap, shouldScroll = true) {
+  messagesCache.clear();
   messagesList.innerHTML = "";
   let hasAny = false;
 
   snap.forEach((d) => {
     const m = d.data();
     const id = d.id;
+    messagesCache.set(id, m);
     const mine = m.senderId === myUid;
     const time = toMs(m.createdAt) ? formatTime(toMs(m.createdAt)) : "";
     const edited = m.edited ? '<span class="msg-edited">ред.</span>' : "";
@@ -491,14 +550,18 @@ function renderMessages(snap) {
     const bubble = `
       <div class="msg-bubble ${mine ? "msg-out" : "msg-in"}">
         ${content}
+        ${reactionsHtml(m.reactions)}
         <div class="msg-meta">${edited}<span>${time}</span></div>
       </div>`;
 
-    const actions = mine ? `
+    const actions = `
       <div class="msg-actions">
-        ${!imgUrl ? `<button type="button" class="msg-act-btn act-edit" title="Изменить" aria-label="Изменить">${ICON_EDIT}<span class="msg-act-label">Изменить</span></button>` : ""}
-        <button type="button" class="msg-act-btn danger act-del" title="Удалить" aria-label="Удалить">${ICON_DEL}<span class="msg-act-label">Удалить</span></button>
-      </div>` : "";
+        <button type="button" class="msg-act-btn act-react" title="Поставить реакцию" aria-label="Поставить реакцию">${ICON_SMILE}</button>
+        ${mine && !imgUrl ? `<button type="button" class="msg-act-btn act-edit" title="Изменить" aria-label="Изменить">${ICON_EDIT}<span class="msg-act-label">Изменить</span></button>` : ""}
+        ${mine ? `<button type="button" class="msg-act-btn danger act-del" title="Удалить" aria-label="Удалить">${ICON_DEL}<span class="msg-act-label">Удалить</span></button>` : ""}
+      </div>`;
+
+    const picker = pickerHtml(mine);
 
     const row = document.createElement("div");
     row.className = `msg-row flex items-end gap-2 ${mine ? "justify-end" : "justify-start"}`;
@@ -508,7 +571,7 @@ function renderMessages(snap) {
       const meColor = safeColor(myProfile?.avatarColor, myUid);
       row.innerHTML = `
         ${actions}
-        <div class="max-w-[75%] md:max-w-[70%]">${bubble}</div>
+        <div class="msg-wrap max-w-[75%] md:max-w-[70%]">${picker}${bubble}</div>
         <div class="msg-avatar" style="background:${meColor}">${escapeHtml(avatarLetter(myName))}</div>`;
     } else {
       const otherColor = colorFor(m.senderId);
@@ -517,7 +580,7 @@ function renderMessages(snap) {
         : "";
       row.innerHTML = `
         <div class="msg-avatar" style="background:${otherColor}">${escapeHtml(avatarLetter(m.senderName))}</div>
-        <div class="max-w-[75%] md:max-w-[70%]">${nameLine}${bubble}</div>`;
+        <div class="msg-wrap max-w-[75%] md:max-w-[70%]">${picker}${nameLine}${bubble}</div>`;
     }
 
     messagesList.appendChild(row);
@@ -526,19 +589,52 @@ function renderMessages(snap) {
     row.querySelector(".act-edit")?.addEventListener("click", (e) => {
       e.stopPropagation();
       startEdit(id, m.text || "");
+      closePickers();
     });
     row.querySelector(".act-del")?.addEventListener("click", (e) => {
       e.stopPropagation();
       deleteMessage(id);
+      closePickers();
     });
-    row.querySelector(".msg-bubble")?.addEventListener("click", () => {
-      if (mine && window.innerWidth < 768) row.classList.toggle("actions-open");
+    row.querySelector(".act-react")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = row.classList.toggle("picker-open");
+      row.classList.toggle("actions-open", open);
+      if (open) {
+        closePickers(row);
+        positionPicker(row);
+      }
+    });
+
+    row.querySelectorAll(".reaction-pick").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleReaction(id, btn.dataset.emoji);
+        row.classList.remove("picker-open", "actions-open");
+      });
+    });
+    row.querySelectorAll(".reaction-chip").forEach((chip) => {
+      chip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleReaction(id, chip.dataset.emoji);
+      });
+    });
+
+    row.querySelector(".msg-bubble")?.addEventListener("click", (e) => {
+      if (window.innerWidth >= 768) return;
+      e.stopPropagation();
+      const open = row.classList.toggle("picker-open");
+      row.classList.toggle("actions-open", open);
+      if (open) {
+        closePickers(row);
+        positionPicker(row);
+      }
     });
     row.querySelector(".msg-bubble")?.addEventListener("contextmenu", (e) => {
-      if (mine) {
-        e.preventDefault();
-        row.classList.toggle("actions-open");
-      }
+      e.preventDefault();
+      row.classList.add("picker-open", "actions-open");
+      closePickers(row);
+      positionPicker(row);
     });
   });
 
@@ -546,7 +642,25 @@ function renderMessages(snap) {
   else if (currentChatId) emptyChat.classList.remove("hidden");
   else emptyChat.classList.add("hidden");
 
-  if (currentChatId) scrollToBottom();
+  if (currentChatId && shouldScroll) scrollToBottom();
+}
+
+async function toggleReaction(messageId, emoji) {
+  if (!currentChatId || !myUid || !emoji) return;
+  const data = messagesCache.get(messageId) || {};
+  const arr = Array.isArray(data.reactions?.[emoji]) ? data.reactions[emoji] : [];
+  const has = arr.includes(myUid);
+  try {
+    await updateDoc(doc(db, "chats", currentChatId, "messages", messageId), {
+      [`reactions.${emoji}`]: has ? arrayRemove(myUid) : arrayUnion(myUid),
+    });
+    // Локально обновляем кэш, чтобы быстрые повторные клики не «залипали»
+    // до прихода следующего снапшота.
+    if (!data.reactions || typeof data.reactions !== "object") data.reactions = {};
+    data.reactions[emoji] = has ? arr.filter((u) => u !== myUid) : [...arr, myUid];
+  } catch (err) {
+    toast("Ошибка реакции", err.message);
+  }
 }
 
 // ---------- Отправка / редактирование / удаление ----------
@@ -837,6 +951,7 @@ function handleNoticeClick() {
 
 // ---------- Выход ----------
 async function logout() {
+  try { await endCall(); } catch (_) { /* ignore */ }
   await updateUserStatus(false);
   await signOut(auth);
 }
@@ -848,7 +963,10 @@ function resetUI() {
   chatPlaceholder.classList.remove("hidden");
   emptyChat.classList.add("hidden");
   editBanner.classList.add("hidden");
+  chatCallActions.classList.add("hidden");
+  setCallPeer(null);
   editingMessageId = null;
+  messagesCache.clear();
   messageInput.value = "";
   btnSend.textContent = "Отправить";
   btnSend.disabled = true;
@@ -908,6 +1026,16 @@ navAvatar.addEventListener("click", openProfile);
 btnProfileHeader.addEventListener("click", openProfile);
 btnSetUsername.addEventListener("click", openProfile);
 navLogout.addEventListener("click", logout);
+
+btnAudioCall.addEventListener("click", () => startCall(false));
+btnVideoCall.addEventListener("click", () => startCall(true));
+
+window.addEventListener("arch:toast", (e) => {
+  const detail = e.detail || {};
+  toast(detail.title || "Звонок", detail.body || "");
+});
+
+document.addEventListener("click", () => closePickers());
 
 profileClose.addEventListener("click", closeProfile);
 profileCancel.addEventListener("click", closeProfile);

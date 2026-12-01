@@ -1,0 +1,724 @@
+// Аудио- и видеозвонки 1-на-1: WebRTC + Firestore-сигналинг.
+// Модуль сам подписывается на arch:auth / arch:unauth и не требует сборщика.
+import { auth, db } from "./auth.js";
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
+
+const $ = (id) => document.getElementById(id);
+
+const incomingModal = $("call-incoming");
+const incomingAvatar = $("incoming-avatar");
+const incomingName = $("incoming-name");
+const incomingType = $("incoming-type");
+const btnAccept = $("btn-accept-call");
+const btnReject = $("btn-reject-call");
+
+const activeModal = $("call-active");
+const remoteVideo = $("call-remote-video");
+const localVideo = $("call-local-video");
+const audioView = $("call-audio-view");
+const peerAvatar = $("call-peer-avatar");
+const peerName = $("call-peer-name");
+const callTimerEl = $("call-timer");
+const callStatusEl = $("call-status");
+const btnMic = $("btn-toggle-mic");
+const btnCam = $("btn-toggle-cam");
+const btnEnd = $("btn-end-call");
+
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ],
+};
+
+const AVATAR_COLORS = ["#1793d1", "#2b5278", "#e17076", "#7bc862", "#e5ca77", "#a695e7", "#ee7aae", "#6ec9cb"];
+const RING_TIMEOUT_MS = 45000;
+
+let me = null;               // { uid, name }
+let peer = null;             // { uid, name, color }
+
+let pc = null;               // RTCPeerConnection
+let localStream = null;      // MediaStream
+let activeCall = null;       // { id, role: "caller" | "callee", withVideo }
+let incoming = null;         // { id, data, ts }
+
+let incomingUnsub = null;
+let callDocUnsub = null;
+let remoteCandUnsub = null;
+
+let pendingCandidates = [];
+let remoteDescSet = false;
+let answerStarted = false;
+
+let timerId = null;
+let callStartedAt = 0;
+let answerTimeout = null;
+
+let ringId = null;
+let ringCtx = null;
+let incomingTimer = null;
+
+// ---------- Утилиты ----------
+function notify(title, body) {
+  window.dispatchEvent(
+    new CustomEvent("arch:toast", { detail: { title, body: body || "" } })
+  );
+}
+
+function toMs(v) {
+  if (!v) return 0;
+  if (typeof v.toMillis === "function") return v.toMillis();
+  const n = typeof v === "number" ? v : Date.parse(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function letter(name) {
+  return String(name || "?").trim().charAt(0).toUpperCase() || "?";
+}
+
+function safeColor(c, id) {
+  if (/^#[0-9a-fA-F]{6}$/.test(String(c || ""))) return c;
+  const s = String(id || "");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % AVATAR_COLORS.length;
+  return AVATAR_COLORS[h];
+}
+
+function mediaError(err) {
+  const name = err && err.name;
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Доступ к микрофону или камере запрещён. Разрешите его в настройках браузера.";
+  }
+  if (name === "NotFoundError" || name === "OverconstrainedError") {
+    return "Микрофон или камера не найдены. Проверьте подключение устройства.";
+  }
+  if (name === "NotReadableError" || name === "AbortError") {
+    return "Устройство занято другим приложением. Закройте его и попробуйте снова.";
+  }
+  return (err && err.message) || "Не удалось получить доступ к устройствам.";
+}
+
+function endedMessage(reason) {
+  if (reason === "rejected") return "Звонок отклонён";
+  if (reason === "timeout") return "Нет ответа";
+  if (reason === "error") return "Звонок прерван из-за ошибки";
+  return "Звонок завершён";
+}
+
+// ---------- Слушатель входящих ----------
+function startIncomingListener() {
+  stopIncomingListener();
+  if (!me) return;
+  const q = query(
+    collection(db, "calls"),
+    where("calleeId", "==", me.uid)
+  );
+  incomingUnsub = onSnapshot(q, (snap) => {
+    if (!me) return;
+    let pick = null;
+    snap.forEach((d) => {
+      const data = d.data();
+      if (data.status !== "ringing") return;
+      const ts = toMs(data.createdAt);
+      if (ts && Date.now() - ts > 90000) return; // устаревший «зависший» вызов
+      if (!pick || ts > pick.ts) pick = { id: d.id, data, ts };
+    });
+
+    if (!pick) {
+      if (incoming && !activeCall) {
+        // Звонящий отменил вызов или он истёк по таймауту.
+        incoming = null;
+        hideIncoming();
+      }
+      return;
+    }
+    if (activeCall) return; // уже в звонке — новые игнорируем
+    if (incoming && incoming.id === pick.id) {
+      incoming.data = pick.data;
+      return;
+    }
+    incoming = pick;
+    showIncoming(pick.data);
+  }, (err) => console.warn("Входящие звонки:", err));
+}
+
+function stopIncomingListener() {
+  if (incomingUnsub) {
+    incomingUnsub();
+    incomingUnsub = null;
+  }
+  incoming = null;
+  hideIncoming();
+}
+
+function showIncoming(data) {
+  const name = data.callerName || "Пользователь";
+  if (incomingName) incomingName.textContent = name;
+  if (incomingType) incomingType.textContent = data.withVideo ? "Видеозвонок" : "Аудиозвонок";
+  if (incomingAvatar) {
+    incomingAvatar.textContent = letter(name);
+    incomingAvatar.style.background = safeColor(data.callerColor, data.callerId);
+  }
+  incomingModal?.classList.remove("hidden");
+  startRingtone();
+  if (incomingTimer) clearTimeout(incomingTimer);
+  incomingTimer = setTimeout(() => {
+    if (!incoming || activeCall) return;
+    const id = incoming.id;
+    incoming = null;
+    hideIncoming();
+    markEnded(id, "timeout");
+  }, 50000);
+  try {
+    if (navigator.vibrate) navigator.vibrate([400, 200, 400]);
+  } catch (_) { /* ignore */ }
+}
+
+function hideIncoming() {
+  if (incomingTimer) {
+    clearTimeout(incomingTimer);
+    incomingTimer = null;
+  }
+  incomingModal?.classList.add("hidden");
+  stopRingtone();
+}
+
+// ---------- Рингтон (Web Audio API) ----------
+function startRingtone() {
+  stopRingtone();
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    ringCtx = new Ctx();
+    const beep = () => {
+      if (!ringCtx || ringCtx.state === "closed") return;
+      const now = ringCtx.currentTime;
+      [0, 0.34].forEach((offset) => {
+        const osc = ringCtx.createOscillator();
+        const gain = ringCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.16, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.3);
+        osc.connect(gain).connect(ringCtx.destination);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.32);
+      });
+    };
+    if (ringCtx.state === "suspended") ringCtx.resume().catch(() => {});
+    beep();
+    ringId = setInterval(beep, 1600);
+  } catch (err) {
+    console.warn("Рингтон:", err);
+  }
+}
+
+function stopRingtone() {
+  if (ringId) {
+    clearInterval(ringId);
+    ringId = null;
+  }
+  if (ringCtx) {
+    try {
+      if (ringCtx.state !== "closed") ringCtx.close();
+    } catch (_) { /* ignore */ }
+    ringCtx = null;
+  }
+}
+
+// ---------- Активное окно звонка ----------
+function showActiveUI(name, withVideo, color) {
+  activeModal?.classList.remove("hidden");
+  if (peerName) peerName.textContent = name;
+  if (peerAvatar) {
+    peerAvatar.textContent = letter(name);
+    peerAvatar.style.background = color || "#2b5278";
+  }
+  audioView?.classList.toggle("hidden", !!withVideo);
+  remoteVideo?.classList.toggle("hidden", !withVideo);
+  btnCam?.classList.toggle("hidden", !withVideo);
+  btnMic?.classList.remove("call-ctrl-off");
+  btnCam?.classList.remove("call-ctrl-off");
+  btnMic?.setAttribute("aria-pressed", "false");
+  btnCam?.setAttribute("aria-pressed", "false");
+  btnMic?.setAttribute("title", "Выключить микрофон");
+  btnCam?.setAttribute("title", "Выключить камеру");
+  if (callTimerEl) callTimerEl.textContent = "00:00";
+  setStatus("Соединение…");
+}
+
+function hideActiveUI() {
+  activeModal?.classList.add("hidden");
+  if (remoteVideo) {
+    remoteVideo.srcObject = null;
+    remoteVideo.classList.add("hidden");
+  }
+  if (localVideo) {
+    localVideo.srcObject = null;
+    localVideo.classList.add("hidden");
+  }
+  if (audioView) audioView.classList.add("hidden");
+}
+
+function setStatus(text) {
+  if (!callStatusEl) return;
+  callStatusEl.textContent = text || "";
+  callStatusEl.classList.toggle("opacity-0", !text);
+}
+
+function updateTimer() {
+  if (!callTimerEl) return;
+  const total = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000));
+  const mm = String(Math.floor(total / 60)).padStart(2, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  callTimerEl.textContent = `${mm}:${ss}`;
+}
+
+function startTimer() {
+  if (timerId) return;
+  callStartedAt = Date.now();
+  updateTimer();
+  timerId = setInterval(updateTimer, 1000);
+}
+
+function stopTimer() {
+  if (timerId) {
+    clearInterval(timerId);
+    timerId = null;
+  }
+}
+
+// ---------- WebRTC ----------
+async function setupPeer(callId, ownCandidates) {
+  localStream = await navigator.mediaDevices.getUserMedia({
+    audio: true,
+    video: activeCall && activeCall.withVideo ? true : false,
+  });
+
+  pc = new RTCPeerConnection(RTC_CONFIG);
+
+  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+
+  if (localVideo) {
+    if (activeCall && activeCall.withVideo) {
+      localVideo.srcObject = localStream;
+      localVideo.classList.remove("hidden");
+      localVideo.play().catch(() => {});
+    } else {
+      localVideo.srcObject = null;
+      localVideo.classList.add("hidden");
+    }
+  }
+
+  pc.ontrack = (event) => {
+    if (remoteVideo) {
+      remoteVideo.srcObject = event.streams[0] || new MediaStream([event.track]);
+      if (activeCall && activeCall.withVideo) remoteVideo.classList.remove("hidden");
+      remoteVideo.play().catch(() => {});
+    }
+    if (activeCall) {
+      startTimer();
+      setStatus("");
+    }
+  };
+
+  pc.onicecandidate = (event) => {
+    if (!event.candidate) return;
+    addDoc(
+      collection(db, "calls", callId, ownCandidates),
+      event.candidate.toJSON()
+    ).catch((err) => console.warn("ICE candidate:", err));
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (!pc || !activeCall) return;
+    if (pc.connectionState === "connected") {
+      startTimer();
+      setStatus("");
+    } else if (pc.connectionState === "failed") {
+      finishLocal("Соединение потеряно");
+    }
+  };
+}
+
+// Подписка на кандидатов собеседника. Вызывается только после того,
+// как документ звонка создан (иначе rules не смогут прочитать родителя).
+function listenRemoteCandidates(callId, remoteCandidates) {
+  if (remoteCandUnsub) {
+    remoteCandUnsub();
+    remoteCandUnsub = null;
+  }
+  remoteCandUnsub = onSnapshot(
+    collection(db, "calls", callId, remoteCandidates),
+    (snap) => {
+      snap.docChanges().forEach((change) => {
+        if (change.type === "added") addRemoteCandidate(change.doc.data());
+      });
+    },
+    (err) => console.warn("ICE candidates:", err)
+  );
+}
+
+async function addRemoteCandidate(candidate) {
+  if (!pc || !candidate) return;
+  if (!remoteDescSet) {
+    pendingCandidates.push(candidate);
+    return;
+  }
+  try {
+    await pc.addIceCandidate(candidate);
+  } catch (err) {
+    console.warn("addIceCandidate:", err);
+  }
+}
+
+async function flushCandidates() {
+  if (!pc) return;
+  const list = pendingCandidates;
+  pendingCandidates = [];
+  for (const candidate of list) {
+    try {
+      await pc.addIceCandidate(candidate);
+    } catch (err) {
+      console.warn("addIceCandidate:", err);
+    }
+  }
+}
+
+async function applyAnswer(answer) {
+  if (!pc || remoteDescSet) return;
+  remoteDescSet = true; // защита от повторного применения
+  try {
+    await pc.setRemoteDescription(new RTCSessionDescription(answer));
+    await flushCandidates();
+    setStatus("Соединение…");
+  } catch (err) {
+    console.warn("answer:", err);
+    finishLocal("Не удалось установить соединение");
+  }
+}
+
+async function tryAnswer(offer) {
+  if (answerStarted || !activeCall || !pc || !localStream) return;
+  answerStarted = true;
+  const callId = activeCall.id;
+  try {
+    // Не отвечаем на уже отменённый вызов.
+    const check = await getDoc(doc(db, "calls", callId));
+    if (!check.exists() || check.data().status === "ended") {
+      finishLocal("Звонок завершён");
+      return;
+    }
+    await pc.setRemoteDescription(new RTCSessionDescription(offer));
+    remoteDescSet = true;
+    await flushCandidates();
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await updateDoc(doc(db, "calls", callId), {
+      answer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+      status: "connected",
+    });
+    setStatus("Соединение…");
+  } catch (err) {
+    console.warn("tryAnswer:", err);
+    await abortCall(callId, "Не удалось установить соединение");
+  }
+}
+
+function attachCallDoc(callId) {
+  if (callDocUnsub) {
+    callDocUnsub();
+    callDocUnsub = null;
+  }
+  callDocUnsub = onSnapshot(doc(db, "calls", callId), (snap) => {
+    if (!activeCall || activeCall.id !== callId) return;
+    if (!snap.exists()) {
+      finishLocal("Звонок завершён");
+      return;
+    }
+    const data = snap.data();
+    if (data.status === "ended") {
+      finishLocal(endedMessage(data.endedReason));
+      return;
+    }
+    if (activeCall.role === "caller" && data.answer && pc && !remoteDescSet) {
+      applyAnswer(data.answer);
+    }
+    if (activeCall.role === "callee" && data.offer && !answerStarted && pc && localStream) {
+      tryAnswer(data.offer);
+    }
+  }, (err) => console.warn("Звонок:", err));
+}
+
+// ---------- Очистка ----------
+function cleanupCall() {
+  if (answerTimeout) {
+    clearTimeout(answerTimeout);
+    answerTimeout = null;
+  }
+  stopTimer();
+  stopRingtone();
+
+  if (callDocUnsub) {
+    try { callDocUnsub(); } catch (_) { /* ignore */ }
+    callDocUnsub = null;
+  }
+  if (remoteCandUnsub) {
+    try { remoteCandUnsub(); } catch (_) { /* ignore */ }
+    remoteCandUnsub = null;
+  }
+
+  if (localStream) {
+    localStream.getTracks().forEach((track) => track.stop());
+    localStream = null;
+  }
+
+  if (pc) {
+    try {
+      pc.ontrack = null;
+      pc.onicecandidate = null;
+      pc.onconnectionstatechange = null;
+      pc.close();
+    } catch (_) { /* ignore */ }
+    pc = null;
+  }
+
+  activeCall = null;
+  incoming = null;
+  remoteDescSet = false;
+  answerStarted = false;
+  pendingCandidates = [];
+  hideActiveUI();
+  hideIncoming();
+}
+
+function finishLocal(message) {
+  cleanupCall();
+  if (message) notify("Звонок", message);
+}
+
+async function markEnded(callId, reason) {
+  try {
+    await updateDoc(doc(db, "calls", callId), {
+      status: "ended",
+      endedReason: reason,
+      endedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn("end call:", err);
+  }
+}
+
+async function abortCall(callId, message) {
+  cleanupCall();
+  if (callId) await markEnded(callId, "error");
+  if (message) notify("Звонок", message);
+}
+
+// ---------- Публичное API ----------
+export function setCallPeer(info) {
+  if (!info || !info.uid) {
+    peer = null;
+    return;
+  }
+  peer = {
+    uid: info.uid,
+    name: info.name || "Пользователь",
+    color: info.color || "#2b5278",
+  };
+}
+
+export async function startCall(withVideo) {
+  if (!me) return;
+  if (!peer) {
+    notify("Звонок", "Откройте личный чат, чтобы позвонить.");
+    return;
+  }
+  if (activeCall) {
+    notify("Звонок", "Вы уже в звонке.");
+    return;
+  }
+  if (incoming) {
+    notify("Звонок", "Сначала ответьте на входящий вызов.");
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    notify("Звонок", "Браузер не поддерживает звонки.");
+    return;
+  }
+
+  const callRef = doc(collection(db, "calls"));
+  const callId = callRef.id;
+
+  activeCall = { id: callId, role: "caller", withVideo: !!withVideo };
+  showActiveUI(peer.name, withVideo, peer.color);
+  setStatus("Вызов…");
+
+  try {
+    await setupPeer(callId, "callerCandidates");
+  } catch (err) {
+    cleanupCall();
+    notify("Ошибка звонка", mediaError(err));
+    return;
+  }
+
+  try {
+    await setDoc(callRef, {
+      callerId: me.uid,
+      callerName: me.name,
+      callerColor: peer.color,
+      calleeId: peer.uid,
+      calleeName: peer.name,
+      withVideo: !!withVideo,
+      status: "ringing",
+      offer: null,
+      answer: null,
+      createdAt: serverTimestamp(),
+    });
+
+    listenRemoteCandidates(callId, "calleeCandidates");
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await updateDoc(callRef, {
+      offer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+    });
+    attachCallDoc(callId);
+
+    answerTimeout = setTimeout(() => {
+      if (activeCall && activeCall.id === callId && !remoteDescSet) {
+        finishLocal("Нет ответа");
+        markEnded(callId, "timeout");
+      }
+    }, RING_TIMEOUT_MS);
+  } catch (err) {
+    console.warn(err);
+    cleanupCall();
+    await markEnded(callId, "error");
+    notify("Ошибка звонка", "Не удалось начать звонок. Попробуйте ещё раз.");
+  }
+}
+
+export async function endCall() {
+  const call = activeCall;
+  cleanupCall();
+  if (call) await markEnded(call.id, "hangup");
+}
+
+export function disposeCalls() {
+  stopIncomingListener();
+  cleanupCall();
+  me = null;
+  peer = null;
+}
+
+// ---------- Принятие / отклонение ----------
+async function acceptIncoming() {
+  const call = incoming;
+  if (!call || !me) return;
+  const callId = call.id;
+  const withVideo = !!call.data.withVideo;
+
+  incoming = null;
+  hideIncoming();
+
+  try {
+    const snap = await getDoc(doc(db, "calls", callId));
+    if (!snap.exists() || snap.data().status !== "ringing") {
+      notify("Звонок", "Вызов уже завершён");
+      return;
+    }
+
+    activeCall = { id: callId, role: "callee", withVideo };
+    showActiveUI(
+      call.data.callerName || "Пользователь",
+      withVideo,
+      safeColor(call.data.callerColor, call.data.callerId)
+    );
+
+    await setupPeer(callId, "calleeCandidates");
+    listenRemoteCandidates(callId, "callerCandidates");
+    // Начальный снапшот attachCallDoc сразу передаст offer в tryAnswer.
+    attachCallDoc(callId);
+  } catch (err) {
+    console.warn(err);
+    cleanupCall();
+    await markEnded(callId, "error");
+    notify("Ошибка звонка", err && err.name ? mediaError(err) : "Не удалось принять звонок.");
+  }
+}
+
+async function rejectIncoming() {
+  const call = incoming;
+  if (!call) return;
+  incoming = null;
+  hideIncoming();
+  await markEnded(call.id, "rejected");
+}
+
+// ---------- Управление микрофоном/камерой ----------
+function toggleMic() {
+  if (!localStream) return;
+  const track = localStream.getAudioTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  btnMic?.classList.toggle("call-ctrl-off", !track.enabled);
+  btnMic?.setAttribute("aria-pressed", String(!track.enabled));
+  btnMic?.setAttribute("title", track.enabled ? "Выключить микрофон" : "Включить микрофон");
+}
+
+function toggleCam() {
+  if (!localStream) return;
+  const track = localStream.getVideoTracks()[0];
+  if (!track) return;
+  track.enabled = !track.enabled;
+  btnCam?.classList.toggle("call-ctrl-off", !track.enabled);
+  btnCam?.setAttribute("aria-pressed", String(!track.enabled));
+  btnCam?.setAttribute("title", track.enabled ? "Выключить камеру" : "Включить камеру");
+  localVideo?.classList.toggle("hidden", !track.enabled);
+}
+
+// ---------- События ----------
+btnAccept?.addEventListener("click", acceptIncoming);
+btnReject?.addEventListener("click", rejectIncoming);
+btnMic?.addEventListener("click", toggleMic);
+btnCam?.addEventListener("click", toggleCam);
+btnEnd?.addEventListener("click", () => endCall());
+
+window.addEventListener("arch:auth", (e) => {
+  const user = e.detail && e.detail.user;
+  if (!user) return;
+  if (me && me.uid === user.uid) return;
+  me = { uid: user.uid, name: user.displayName || "Пользователь" };
+  startIncomingListener();
+});
+
+window.addEventListener("arch:unauth", () => {
+  disposeCalls();
+});
+
+window.addEventListener("beforeunload", () => {
+  if (!activeCall) return;
+  try {
+    markEnded(activeCall.id, "hangup");
+  } catch (_) { /* ignore */ }
+});
+
+// Страховка: сессия Firebase могла восстановиться раньше подписки.
+if (auth.currentUser) {
+  window.dispatchEvent(
+    new CustomEvent("arch:auth", { detail: { user: auth.currentUser } })
+  );
+}

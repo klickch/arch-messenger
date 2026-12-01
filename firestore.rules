@@ -2,6 +2,19 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Вспомогательные функции
+    function isChatMember(chatId) {
+      return request.auth != null
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;
+    }
+
+    function isCallParticipant(callId) {
+      return request.auth != null && request.auth.uid in [
+        get(/databases/$(database)/documents/calls/$(callId)).data.callerId,
+        get(/databases/$(database)/documents/calls/$(callId)).data.calleeId
+      ];
+    }
+
     // Профили: авторизованный пользователь может прочитать конкретный
     // документ (get), но не выгрузить список всех пользователей.
     // Пишет и удаляет только владелец.
@@ -60,23 +73,69 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Сообщения: читают участники чата; создаёт автор от своего имени;
-    // редактировать/удалять может только автор. Личность и время создания
-    // сообщения менять нельзя (иначе можно подделать автора).
+    // Сообщения: читают участники чата; создаёт автор от своего имени.
+    // Автор может редактировать текст, но не личность/время создания.
+    // Любой участник чата может менять ТОЛЬКО поле reactions
+    // (поставить/снять эмодзи), не трогая остальные поля.
     match /chats/{chatId}/messages/{messageId} {
-      allow read: if request.auth != null
-        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;
+      allow read: if isChatMember(chatId);
       allow create: if request.auth != null
         && request.auth.uid == request.resource.data.senderId
-        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;
+        && isChatMember(chatId);
       allow update: if request.auth != null
-        && request.auth.uid == resource.data.senderId
-        && request.resource.data.senderId == resource.data.senderId
-        && request.resource.data.senderName == resource.data.senderName
-        && request.resource.data.chatId == resource.data.chatId
-        && request.resource.data.createdAt == resource.data.createdAt;
+        && isChatMember(chatId)
+        && (
+          (
+            request.auth.uid == resource.data.senderId
+            && request.resource.data.senderId == resource.data.senderId
+            && request.resource.data.senderName == resource.data.senderName
+            && request.resource.data.chatId == resource.data.chatId
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'imageUrl', 'edited', 'editedAt', 'reactions'])
+          ) || (
+            request.resource.data.senderId == resource.data.senderId
+            && request.resource.data.senderName == resource.data.senderName
+            && request.resource.data.chatId == resource.data.chatId
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+          )
+        );
       allow delete: if request.auth != null
         && request.auth.uid == resource.data.senderId;
+    }
+
+    // Звонки: сигналинг WebRTC. Доступ только у звонящего и вызываемого.
+    // Список нужен вызываемому, чтобы слушать входящие (фильтр calleeId).
+    match /calls/{callId} {
+      allow get: if request.auth != null
+        && (request.auth.uid == resource.data.callerId
+            || request.auth.uid == resource.data.calleeId);
+      allow list: if request.auth != null
+        && resource.data.calleeId == request.auth.uid;
+      allow create: if request.auth != null
+        && request.resource.data.callerId == request.auth.uid
+        && request.resource.data.calleeId is string
+        && request.resource.data.calleeId != request.auth.uid
+        && request.resource.data.withVideo is bool
+        && request.resource.data.status == "ringing";
+      // Участники могут обновлять offer/answer/status, но не личности
+      // участников, тип звонка и время создания.
+      allow update: if request.auth != null
+        && (request.auth.uid == resource.data.callerId
+            || request.auth.uid == resource.data.calleeId)
+        && request.resource.data.callerId == resource.data.callerId
+        && request.resource.data.calleeId == resource.data.calleeId
+        && request.resource.data.withVideo == resource.data.withVideo
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+
+      // ICE-кандидаты: читать и писать могут только участники звонка.
+      match /callerCandidates/{candidateId} {
+        allow read, create, delete: if isCallParticipant(callId);
+      }
+      match /calleeCandidates/{candidateId} {
+        allow read, create, delete: if isCallParticipant(callId);
+      }
     }
   }
 }
