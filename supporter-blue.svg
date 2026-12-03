@@ -1,0 +1,10 @@
+<svg xmlns="http://w3.org" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="supporterBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#1793d1"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#supporterBlue)" d="M32 4 L38.6 9.6 L47.2 8.2 L50.4 16.3 L58.4 19.6 L57 28.2 L62.6 34.8 L57 41.4 L58.4 50 L50.4 53.3 L47.2 61.4 L38.6 60 L32 65.6 L25.4 60 L16.8 61.4 L13.6 53.3 L5.6 50 L7 41.4 L1.4 34.8 L7 28.2 L5.6 19.6 L13.6 16.3 L16.8 8.2 L25.4 9.6 Z" transform="translate(0, -2.8)"/>
+  <path d="M21 32.5 L28.5 40 L44 24.5" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

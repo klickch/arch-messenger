@@ -36,9 +36,25 @@ import {
   onSnapshot,
   orderBy,
   limit,
+  getDocs,
+  Timestamp,
   arrayUnion,
   arrayRemove,
 } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
+import {
+  initVoice,
+  cancelRecording,
+  isRecording,
+  wireVoicePlayers,
+  formatVoiceDuration,
+} from "./voice.js";
+import {
+  initAdmin,
+  setAdminIdentity,
+  isAdminUsername,
+  registerProfile,
+  identityInlineHtml,
+} from "./admin.js";
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
@@ -92,9 +108,30 @@ const replyBannerText = $("reply-banner-text");
 const btnCancelReply = $("btn-cancel-reply");
 
 const chatInputBar = $("chat-input-bar");
+const chatInputRow = $("chat-input-row");
 const messageInput = $("message-input");
 const btnSend = $("btn-send");
+const btnMic = $("btn-mic");
 const fileInput = $("file-input");
+
+const pinnedBanner = $("pinned-banner");
+const pinnedAuthor = $("pinned-author");
+const pinnedText = $("pinned-text");
+const pinnedJump = $("pinned-jump");
+const btnUnpinPinned = $("btn-unpin-pinned");
+const generalUnread = $("general-unread");
+
+const systemBanner = $("system-banner");
+const systemBannerText = $("system-banner-text");
+const muteBanner = $("mute-banner");
+const muteBannerText = $("mute-banner-text");
+const chatLockNote = $("chat-lock-note");
+const lockNoteText = $("lock-note-text");
+const banScreen = $("ban-screen");
+const banReason = $("ban-reason");
+const banUntil = $("ban-until");
+const banLogout = $("ban-logout");
+const profileNamePreview = $("profile-name-preview");
 
 const profileModal = $("profile-modal");
 const profileClose = $("profile-close");
@@ -147,6 +184,16 @@ const partnerSubs = new Map();
 const chatLastSeen = new Map();
 const messagesCache = new Map();
 const seenChatIds = new Set();
+const unreadCounts = new Map();
+const unreadCache = new Map();
+let unreadRefreshTimer = null;
+let unreadSeq = 0;
+
+let isSuperAdminUser = false;
+let adminInitialized = false;
+let restrictionsTimer = null;
+let bannerUnsub = null;
+let lastMessagesSnap = null;
 
 const REACTIONS = ["👍", "❤️", "🔥", "😂", "😮", "😢"];
 
@@ -338,6 +385,7 @@ const ICON_EDIT = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15
 const ICON_DEL = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
 const ICON_SMILE = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>';
 const ICON_REPLY = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"></polyline><path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
+const ICON_PIN = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"></path></svg>';
 
 // ---------- Утилиты ----------
 function escapeHtml(s) {
@@ -370,6 +418,10 @@ function toMs(v) {
 function safeImageUrl(u) {
   const s = String(u || "");
   return /^(data:image\/(jpeg|jpg|png|gif|webp);|https?:\/\/)/i.test(s) ? s : "";
+}
+function safeVoiceUrl(u) {
+  const s = String(u || "");
+  return /^data:audio\/(webm|ogg|mp4|mpeg|wav)(;[^,]*)?,/i.test(s) ? s : "";
 }
 function isOnline(u) {
   if (!u || !u.online) return false;
@@ -413,6 +465,347 @@ function isPrivateChat(type) {
   return type === "dm" || type === "private";
 }
 
+// ---------- Непрочитанные ----------
+function unreadBadgeHtml(chatId) {
+  const n = unreadCounts.get(chatId) || 0;
+  return `<span class="unread-badge${n ? "" : " hidden"}" data-unread-for="${escapeHtml(chatId)}">${n > 99 ? "99+" : n}</span>`;
+}
+
+function updateUnreadBadges() {
+  document.querySelectorAll("[data-unread-for]").forEach((el) => {
+    const id = el.dataset.unreadFor;
+    const n = unreadCounts.get(id) || 0;
+    el.textContent = n > 99 ? "99+" : String(n);
+    el.classList.toggle("hidden", !n);
+  });
+  if (generalUnread) {
+    const n = unreadCounts.get("general") || 0;
+    generalUnread.textContent = n > 99 ? "99+" : String(n);
+    generalUnread.classList.toggle("hidden", !n);
+  }
+  let total = 0;
+  unreadCounts.forEach((n) => { total += n || 0; });
+  document.title = total > 0
+    ? `(${total > 99 ? "99+" : total}) ArchMessenger`
+    : "ArchMessenger";
+}
+
+function scheduleUnreadRefresh() {
+  if (unreadRefreshTimer) clearTimeout(unreadRefreshTimer);
+  unreadRefreshTimer = setTimeout(() => {
+    unreadRefreshTimer = null;
+    refreshUnreadCounts().catch(() => {});
+  }, 350);
+}
+
+async function refreshUnreadCounts() {
+  if (!myUid) return;
+  const seq = ++unreadSeq;
+  const chats = [...chatsMap.values()];
+  const results = await Promise.all(chats.map(async (c) => {
+    if (c.id === currentChatId) return [c.id, 0];
+    const lastMessageAt = toMs(c.lastMessageAt);
+    if (!lastMessageAt) return [c.id, 0];
+    const lastRead = toMs(c.lastRead && c.lastRead[myUid]);
+    const cached = unreadCache.get(c.id);
+    if (cached && cached.lastMessageAt === lastMessageAt && cached.lastRead === lastRead) {
+      return [c.id, cached.count];
+    }
+    if (lastRead && lastMessageAt <= lastRead) {
+      unreadCache.set(c.id, { lastMessageAt, lastRead, count: 0 });
+      return [c.id, 0];
+    }
+    let count = 0;
+    try {
+      const q = query(
+        collection(db, "chats", c.id, "messages"),
+        where("createdAt", ">", Timestamp.fromMillis(lastRead || 0)),
+        orderBy("createdAt", "asc"),
+        limit(100)
+      );
+      const snap = await getDocs(q);
+      snap.forEach((d) => {
+        if (d.data().senderId !== myUid) count++;
+      });
+      if (snap.size >= 100) count = 99;
+    } catch (_) {
+      count = 0;
+    }
+    unreadCache.set(c.id, { lastMessageAt, lastRead, count });
+    return [c.id, count];
+  }));
+
+  if (seq !== unreadSeq) return;
+  const next = new Map();
+  results.forEach(([id, count]) => { if (count > 0) next.set(id, count); });
+  unreadCounts.clear();
+  next.forEach((v, k) => unreadCounts.set(k, v));
+  updateUnreadBadges();
+}
+
+// ---------- Закреплённые сообщения ----------
+function currentChatRole() {
+  const meta = chatsMap.get(currentChatId) || {};
+  if (meta.ownerId === myUid) return "owner";
+  if (meta.roles && typeof meta.roles === "object" && meta.roles[myUid]) return meta.roles[myUid];
+  return "member";
+}
+
+function canPinMessages() {
+  if (!currentChatId) return false;
+  const meta = chatsMap.get(currentChatId) || {};
+  const type = meta.type || currentChatType;
+  if (isPrivateChat(type)) return true;
+  if (currentChatId === "general") return false;
+  const role = currentChatRole();
+  return role === "owner" || role === "admin";
+}
+
+function messagePreview(m) {
+  if (!m) return "";
+  if (m.voiceData) return "🎤 Голосовое сообщение";
+  if (m.imageUrl) return "📷 Изображение";
+  return String(m.text || "").slice(0, 140);
+}
+
+function updatePinnedBanner() {
+  if (!pinnedBanner) return;
+  const meta = chatsMap.get(currentChatId) || {};
+  const p = meta.pinnedMessage;
+  if (!p || !p.messageId) {
+    pinnedBanner.classList.add("hidden");
+    return;
+  }
+  pinnedBanner.classList.remove("hidden");
+  if (pinnedAuthor) pinnedAuthor.textContent = p.senderName || "Сообщение";
+  if (pinnedText) pinnedText.textContent = p.textPreview || "Вложение";
+  btnUnpinPinned?.classList.toggle("hidden", !canPinMessages());
+}
+
+async function togglePinned(messageId) {
+  if (!currentChatId || !myUid || !canPinMessages()) return;
+  const meta = chatsMap.get(currentChatId) || {};
+  const current = meta.pinnedMessage;
+  const unpin = current && current.messageId === messageId;
+  try {
+    if (unpin) {
+      await setDoc(doc(db, "chats", currentChatId), { pinnedMessage: null }, { merge: true });
+      meta.pinnedMessage = null;
+    } else {
+      const m = messagesCache.get(messageId);
+      if (!m) return;
+      const pinnedMessage = {
+        messageId,
+        senderName: m.senderId === myUid ? myName : (m.senderName || "Пользователь"),
+        textPreview: messagePreview(m),
+      };
+      await setDoc(doc(db, "chats", currentChatId), { pinnedMessage }, { merge: true });
+      meta.pinnedMessage = pinnedMessage;
+    }
+    updatePinnedBanner();
+    closePickers();
+  } catch (err) {
+    toast("Закрепление", err.message);
+  }
+}
+
+// ---------- Голосовые ----------
+const VOICE_PLAY_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+
+function voiceBars(seed, count = 26) {
+  const s = String(seed || "voice");
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 100000;
+  const bars = [];
+  for (let i = 0; i < count; i++) {
+    h = (h * 1103515245 + 12345 + i * 7) % 2147483648;
+    const height = 28 + (h % 68);
+    bars.push(`<span class="voice-bar" style="height:${height}%"></span>`);
+  }
+  return bars.join("");
+}
+
+function voiceHtml(m, messageId) {
+  const url = safeVoiceUrl(m.voiceData);
+  if (!url) return "";
+  const duration = Math.max(0, Number(m.voiceDuration) || 0);
+  return `<div class="voice-player" data-duration="${duration}">
+    <audio preload="metadata" src="${escapeHtml(url)}"></audio>
+    <button type="button" class="voice-play" aria-label="Воспроизвести">${VOICE_PLAY_ICON}</button>
+    <div class="voice-track" role="slider" aria-label="Позиция воспроизведения">
+      <div class="voice-progress"></div>
+      <div class="voice-bars">${voiceBars(messageId || url.slice(-40))}</div>
+    </div>
+    <span class="voice-time">${escapeHtml(formatVoiceDuration(duration))}</span>
+    <button type="button" class="voice-speed" aria-label="Скорость воспроизведения">1x</button>
+  </div>`;
+}
+
+function currentChatMeta() {
+  return chatsMap.get(currentChatId) || {};
+}
+
+function isBanActive() {
+  if (!myProfile || myProfile.banned !== true) return false;
+  const until = Number(myProfile.banUntil) || 0;
+  return !until || until > Date.now();
+}
+
+function isMuteActive() {
+  if (!myProfile || myProfile.muted !== true) return false;
+  const until = Number(myProfile.muteUntil) || 0;
+  return !until || until > Date.now();
+}
+
+function isChatLockedForMe() {
+  if (!currentChatId || isSuperAdminUser) return false;
+  return currentChatMeta().locked === true;
+}
+
+function slowmodeKey() {
+  return `arch:slow:${currentChatId || ""}:${myUid || ""}`;
+}
+
+function slowmodeRemaining() {
+  if (!currentChatId || isSuperAdminUser) return 0;
+  const sec = Number(currentChatMeta().slowmodeSeconds) || 0;
+  if (sec <= 0) return 0;
+  let last = 0;
+  try { last = Number(localStorage.getItem(slowmodeKey())) || 0; } catch (_) { last = 0; }
+  if (!last) return 0;
+  const left = last + sec * 1000 - Date.now();
+  return left > 0 ? Math.ceil(left / 1000) : 0;
+}
+
+function recordSlowmodeSend() {
+  if (isSuperAdminUser) return;
+  if ((Number(currentChatMeta().slowmodeSeconds) || 0) <= 0) return;
+  try { localStorage.setItem(slowmodeKey(), String(Date.now())); } catch (_) { /* ignore */ }
+}
+
+function sendBlockedReason() {
+  if (!currentChatId) return "Чат не открыт.";
+  if (isSuperAdminUser) return "";
+  if (isBanActive()) return "Аккаунт заблокирован.";
+  if (isMuteActive()) {
+    const until = Number(myProfile?.muteUntil) || 0;
+    return "Вы заглушены" + (until ? " до " + formatDateTime(until) : " бессрочно") + ".";
+  }
+  if (isChatLockedForMe()) return "Чат заморожен администратором.";
+  const rem = slowmodeRemaining();
+  if (rem > 0) return "Медленный режим: подождите " + rem + " с.";
+  return "";
+}
+
+function formatDateTime(ts) {
+  return new Date(Number(ts)).toLocaleString("ru-RU", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+  });
+}
+
+function formatCountdown(ms) {
+  let sec = Math.max(0, Math.ceil(Number(ms) / 1000));
+  const d = Math.floor(sec / 86400); sec %= 86400;
+  const h = Math.floor(sec / 3600); sec %= 3600;
+  const m = Math.floor(sec / 60); sec %= 60;
+  const parts = [];
+  if (d) parts.push(d + " д");
+  if (h) parts.push(h + " ч");
+  if (m) parts.push(m + " мин");
+  if (!d && !h) parts.push(sec + " с");
+  return parts.join(" ");
+}
+
+function updateRestrictions() {
+  if (!myUid) {
+    banScreen?.classList.add("hidden");
+    muteBanner?.classList.add("hidden");
+    chatLockNote?.classList.add("hidden");
+    return;
+  }
+
+  const banned = !isSuperAdminUser && isBanActive();
+  if (banScreen) {
+    banScreen.classList.toggle("hidden", !banned);
+    if (banned) {
+      if (banReason) banReason.textContent = myProfile?.banReason || "Не указана";
+      if (banUntil) {
+        const until = Number(myProfile?.banUntil) || 0;
+        banUntil.textContent = until
+          ? "Блокировка снимется " + formatDateTime(until) + " (осталось " + formatCountdown(until - Date.now()) + ")"
+          : "Блокировка бессрочная";
+      }
+    }
+  }
+
+  const muted = !isSuperAdminUser && isMuteActive();
+  if (muteBanner) {
+    muteBanner.classList.toggle("hidden", !muted);
+    if (muted && muteBannerText) {
+      const until = Number(myProfile?.muteUntil) || 0;
+      muteBannerText.textContent =
+        "Вы заглушены" +
+        (until ? " до " + formatDateTime(until) : " бессрочно") +
+        ". Причина: " + (myProfile?.muteReason || "не указана") + ".";
+    }
+  }
+
+  const locked = !!currentChatId && isChatLockedForMe();
+  if (chatLockNote) {
+    chatLockNote.classList.toggle("hidden", !locked);
+    if (locked && lockNoteText) {
+      lockNoteText.textContent =
+        "Чат заморожен администратором" +
+        (currentChatMeta().lockReason ? ": " + currentChatMeta().lockReason : ".") ;
+    }
+  }
+
+  if (messageInput) {
+    messageInput.disabled = !currentChatId || banned || muted || locked;
+  }
+  syncComposerButtons();
+}
+
+function syncComposerButtons() {
+  if (!btnSend || !btnMic) return;
+  const hasText = !!messageInput.value.trim();
+
+  if (currentChatId && !isSuperAdminUser) {
+    const blocked = isBanActive() || isMuteActive() || isChatLockedForMe();
+    if (blocked) {
+      btnSend.classList.remove("hidden");
+      btnMic.classList.add("hidden");
+      btnSend.disabled = true;
+      btnSend.textContent = isMuteActive() ? "Мут" : isChatLockedForMe() ? "Закрыто" : "Блок";
+      return;
+    }
+    if (!editingMessageId) {
+      const rem = slowmodeRemaining();
+      if (rem > 0) {
+        btnSend.classList.remove("hidden");
+        btnMic.classList.add("hidden");
+        btnSend.disabled = true;
+        btnSend.textContent = rem + "с";
+        return;
+      }
+    }
+  }
+
+  btnSend.textContent = editingMessageId ? "Сохранить" : "Отправить";
+
+  if (editingMessageId) {
+    btnSend.classList.remove("hidden");
+    btnMic.classList.add("hidden");
+    btnSend.disabled = !hasText;
+    return;
+  }
+  btnSend.classList.toggle("hidden", !hasText);
+  btnMic.classList.toggle("hidden", hasText);
+  btnSend.disabled = !hasText;
+}
+
+
+
 // ---------- Авторизация ----------
 window.addEventListener("arch:auth", (e) => {
   const user = e.detail.user;
@@ -425,6 +818,8 @@ window.addEventListener("arch:auth", (e) => {
 
   initProfile(user);
   startStatusHeartbeat();
+  initSystemBanner();
+  startRestrictionsWatch();
   ensureGeneralChat();
   initChats();
   updateMeUI();
@@ -434,13 +829,29 @@ window.addEventListener("arch:unauth", () => {
   stopAllListeners();
   myUid = null;
   myProfile = null;
+  isSuperAdminUser = false;
+  lastMessagesSnap = null;
   generalReady = null;
   firstChatsLoad = true;
   profileThemeInitialized = false;
   themeLocalEditedAt = 0;
+  setAdminIdentity("");
+  stopRestrictionsWatch();
+  banScreen?.classList.add("hidden");
+  muteBanner?.classList.add("hidden");
+  chatLockNote?.classList.add("hidden");
+  systemBanner?.classList.add("hidden");
   chatsMap.clear();
   partnerProfiles.clear();
   chatLastSeen.clear();
+  unreadCounts.clear();
+  unreadCache.clear();
+  unreadSeq++;
+  if (unreadRefreshTimer) {
+    clearTimeout(unreadRefreshTimer);
+    unreadRefreshTimer = null;
+  }
+  document.title = "ArchMessenger";
   appMain.classList.add("hidden");
   viewAuth.classList.remove("hidden");
 });
@@ -452,12 +863,14 @@ function initProfile(user) {
     if (snap.exists()) {
       myProfile = normalizeProfile(snap.data());
       myName = myProfile.displayName || user.displayName || "Пользователь";
+      registerProfile({ ...myProfile, uid: user.uid });
     } else {
       myProfile = null;
       myName = user.displayName || "Пользователь";
     }
     syncProfileTheme();
     updateMeUI();
+    syncAdminAccess();
     maybeShowUsernameBanner();
   }, (err) => console.warn("profile", err));
 }
@@ -494,6 +907,55 @@ function updateMeUI() {
   window.dispatchEvent(new CustomEvent("arch:me", {
     detail: { uid: myUid, name: myName, color, avatarUrl },
   }));
+}
+
+function syncAdminAccess() {
+  const uname = String(myProfile?.username || "").trim().toLowerCase();
+  isSuperAdminUser = isAdminUsername(uname);
+  if (isSuperAdminUser && !adminInitialized) {
+    adminInitialized = true;
+    initAdmin({
+      getCurrentChat: () => ({
+        id: currentChatId,
+        type: currentChatType,
+        meta: chatsMap.get(currentChatId) || null,
+      }),
+      getMe: () => ({ uid: myUid, name: myName }),
+      toast: (title, body) => toast(title, body),
+    });
+  }
+  setAdminIdentity(uname);
+  updateRestrictions();
+}
+
+function initSystemBanner() {
+  if (bannerUnsub) bannerUnsub();
+  bannerUnsub = onSnapshot(doc(db, "system", "banner"), (snap) => {
+    const d = snap.exists() ? snap.data() : null;
+    const active = !!(d && d.active === true && String(d.text || "").trim());
+    if (!systemBanner || !systemBannerText) return;
+    systemBanner.classList.toggle("hidden", !active);
+    if (active) {
+      systemBannerText.textContent = String(d.text).slice(0, 500);
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(d.color || "")) ? d.color : "#1793d1";
+      systemBanner.style.background = color;
+    }
+  }, (err) => console.warn("banner", err));
+}
+
+function startRestrictionsWatch() {
+  if (restrictionsTimer) clearInterval(restrictionsTimer);
+  restrictionsTimer = setInterval(() => {
+    if (!myUid) return;
+    updateRestrictions();
+  }, 1000);
+}
+
+function stopRestrictionsWatch() {
+  if (restrictionsTimer) {
+    clearInterval(restrictionsTimer);
+    restrictionsTimer = null;
+  }
 }
 
 function maybeShowUsernameBanner() {
@@ -556,6 +1018,7 @@ function initChats() {
     }
     renderChats();
     detectNewMessages();
+    scheduleUnreadRefresh();
     if (currentChatId) {
       const meta = chatsMap.get(currentChatId);
       if (meta && Array.isArray(meta.members)) currentChatMembers = meta.members;
@@ -569,11 +1032,23 @@ function initChats() {
 function watchPartner(uid) {
   if (!uid || uid === myUid || partnerSubs.has(uid)) return;
   const unsub = onSnapshot(doc(db, "users", uid), (snap) => {
-    if (snap.exists()) partnerProfiles.set(uid, normalizeProfile(snap.data()));
+    if (!snap.exists()) return;
+    const prev = partnerProfiles.get(uid) || {};
+    const next = { ...normalizeProfile(snap.data()), uid };
+    const identityChanged =
+      prev.displayName !== next.displayName
+      || prev.avatarColor !== next.avatarColor
+      || JSON.stringify(prev.nameGradient || null) !== JSON.stringify(next.nameGradient || null)
+      || JSON.stringify(prev.statusIcon || null) !== JSON.stringify(next.statusIcon || null);
+    partnerProfiles.set(uid, next);
+    registerProfile(next);
     renderChats();
     if (currentChatId) {
       updateChatHeader();
       updateTypingIndicator();
+    }
+    if (identityChanged && currentChatId && lastMessagesSnap) {
+      renderMessages(lastMessagesSnap, false);
     }
   }, (err) => console.warn("partner", err));
   partnerSubs.set(uid, unsub);
@@ -613,13 +1088,16 @@ function renderChats() {
           ${online ? '<span style="position:absolute;bottom:-2px;right:-2px;width:12px;height:12px;background:#4ade80;border:2px solid #17212b;border-radius:9999px"></span>' : ""}
         </div>
         <div class="min-w-0 flex-1">
-          <div class="flex items-baseline gap-1.5">
-            <span class="font-medium text-white truncate">${escapeHtml(title)}</span>
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="font-medium text-white truncate">${identityInlineHtml(p, title, { className: "truncate" })}</span>
             ${uname ? `<span class="text-[11px] text-tg-muted truncate">${escapeHtml(uname)}</span>` : ""}
           </div>
           <div class="text-xs text-tg-muted truncate">${escapeHtml(preview)}</div>
         </div>
-        <div class="shrink-0 text-[10px] text-tg-muted">${time}</div>
+        <div class="shrink-0 flex flex-col items-end gap-1 text-[10px] text-tg-muted">
+          <span>${time}</span>
+          ${unreadBadgeHtml(c.id)}
+        </div>
       `;
       btn.onclick = () => openChat(c.id, "dm", c.members || []);
     } else {
@@ -634,6 +1112,7 @@ function renderChats() {
         <div class="shrink-0 text-right">
           <div class="text-[10px] text-tg-muted">${time}</div>
           <div class="text-[10px] text-tg-muted">${count} ${escapeHtml(plural(count, ["уч.", "уч.", "уч."]))}</div>
+          <div class="mt-1 flex justify-end">${unreadBadgeHtml(c.id)}</div>
         </div>
       `;
       btn.onclick = () => openChat(c.id, "group", c.members || []);
@@ -672,6 +1151,7 @@ function detectNewMessages() {
 
 // ---------- Открытие чата ----------
 async function openChat(chatId, type, members) {
+  if (isRecording()) cancelRecording();
   const seq = ++openSeq;
   if (chatId === "general") {
     await ensureGeneralChat();
@@ -698,6 +1178,7 @@ async function openChat(chatId, type, members) {
 
   if (msgUnsub) { msgUnsub(); msgUnsub = null; }
   messagesCache.clear();
+  lastMessagesSnap = null;
   messagesAnimated = false;
   let first = true;
   const q = query(collection(db, "chats", chatId, "messages"), orderBy("createdAt", "asc"), limit(200));
@@ -727,17 +1208,21 @@ async function openChat(chatId, type, members) {
   chatInputBar.classList.remove("hidden");
   chatPlaceholder.classList.add("hidden");
   updateChatHeader();
+  updateRestrictions();
   startTypingRefresh();
   markRead(chatId);
   renderChats();
   if (window.innerWidth < 768) setMobileChatMode(true);
   scrollToBottom();
+  syncComposerButtons();
   setTimeout(() => messageInput.focus(), 50);
 }
 
 function updateChatHeader() {
   if (!currentChatId) return;
   const meta = chatsMap.get(currentChatId) || {};
+  updatePinnedBanner();
+  updateRestrictions();
 
   if (currentChatId === "general") {
     setAvatarElement(chatAvatar, "", "#", "#2b5278");
@@ -769,7 +1254,7 @@ function updateChatHeader() {
   const uname = p.username ? "@" + p.username : "";
   const status = isOnline(p) ? "в сети" : formatRelative(p.lastSeen);
   setAvatarElement(chatAvatar, p.avatarUrl, name, avatarColor(p, other));
-  chatTitle.textContent = name;
+  chatTitle.innerHTML = identityInlineHtml(p, name, { className: "truncate" });
   chatSubtitle.textContent = [uname, status].filter(Boolean).join(" · ");
   chatCallActions.classList.remove("hidden");
   btnGroupInfo.classList.add("hidden");
@@ -877,6 +1362,10 @@ async function markRead(chatId = currentChatId) {
     await setDoc(doc(db, "chats", chatId), {
       lastRead: { [myUid]: now },
     }, { merge: true });
+    unreadCounts.delete(chatId);
+    unreadCache.delete(chatId);
+    updateUnreadBadges();
+    scheduleUnreadRefresh();
   } catch (_) { /* правила могут отклонить — не критично */ }
 }
 
@@ -920,7 +1409,11 @@ function closeChatView(chatId) {
   emptyChat.classList.add("hidden");
   chatCallActions.classList.add("hidden");
   btnGroupInfo.classList.add("hidden");
+  pinnedBanner?.classList.add("hidden");
+  muteBanner?.classList.add("hidden");
+  chatLockNote?.classList.add("hidden");
   setCallPeer(null);
+  lastMessagesSnap = null;
   messagesList.innerHTML = "";
   messagesCache.clear();
   renderChats();
@@ -947,6 +1440,7 @@ function setMobileChatMode(inChat) {
     emptyChat.classList.add("hidden");
     chatCallActions.classList.add("hidden");
     btnGroupInfo.classList.add("hidden");
+    pinnedBanner?.classList.add("hidden");
     setCallPeer(null);
     editingMessageId = null;
     endReply();
@@ -1007,24 +1501,49 @@ function positionPicker(row) {
 }
 
 function renderMessages(snap, shouldScroll = true) {
+  lastMessagesSnap = snap;
   const prevIds = new Set(messagesCache.keys());
   const animateNew = messagesAnimated;
   messagesCache.clear();
   messagesList.innerHTML = "";
   let hasAny = false;
+  const canPin = canPinMessages();
+  const meta = chatsMap.get(currentChatId) || {};
+  const pinnedId = meta.pinnedMessage && meta.pinnedMessage.messageId;
 
   snap.forEach((d) => {
     const m = d.data();
     const id = d.id;
     messagesCache.set(id, m);
+
+    if (m.system) {
+      const sysColor = /^#[0-9a-fA-F]{6}$/.test(String(m.systemColor || "")) ? m.systemColor : "#1793d1";
+      const sysTime = toMs(m.createdAt) ? formatTime(toMs(m.createdAt)) : "";
+      const sysRow = document.createElement("div");
+      sysRow.className = "msg-row system-row";
+      sysRow.dataset.id = id;
+      sysRow.innerHTML = `
+        <div class="msg-system" style="border-color:${sysColor};background:${sysColor}1f">
+          <div class="msg-system-head" style="color:${sysColor}">${escapeHtml(m.senderName || "Система")}</div>
+          <div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || "")}</div>
+          <div class="msg-system-time">${sysTime}</div>
+        </div>`;
+      messagesList.appendChild(sysRow);
+      hasAny = true;
+      return;
+    }
+
     const mine = m.senderId === myUid;
     const time = toMs(m.createdAt) ? formatTime(toMs(m.createdAt)) : "";
     const edited = m.edited ? '<span class="msg-edited">ред.</span>' : "";
 
     const imgUrl = safeImageUrl(m.imageUrl);
-    const content = imgUrl
-      ? `<a href="${escapeHtml(imgUrl)}" target="_blank" rel="noopener noreferrer" class="block rounded-lg overflow-hidden border border-white/10"><img src="${escapeHtml(imgUrl)}" class="block max-h-60 w-auto object-cover" loading="lazy" alt="Изображение"></a>`
-      : `<div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || "")}</div>`;
+    const voice = voiceHtml(m, id);
+    const content = voice
+      ? voice
+      : imgUrl
+        ? `<a href="${escapeHtml(imgUrl)}" target="_blank" rel="noopener noreferrer" class="block rounded-lg overflow-hidden border border-white/10"><img src="${escapeHtml(imgUrl)}" class="block max-h-60 w-auto object-cover" loading="lazy" alt="Изображение"></a>`
+        : `<div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || "")}</div>`;
 
     const tick = mine ? '<span class="msg-tick">✓</span>' : "";
     const bubble = `
@@ -1039,7 +1558,8 @@ function renderMessages(snap, shouldScroll = true) {
       <div class="msg-actions">
         <button type="button" class="msg-act-btn act-reply" title="Ответить" aria-label="Ответить">${ICON_REPLY}<span class="msg-act-label">Ответить</span></button>
         <button type="button" class="msg-act-btn act-react" title="Поставить реакцию" aria-label="Поставить реакцию">${ICON_SMILE}</button>
-        ${mine && !imgUrl ? `<button type="button" class="msg-act-btn act-edit" title="Изменить" aria-label="Изменить">${ICON_EDIT}<span class="msg-act-label">Изменить</span></button>` : ""}
+        ${canPin ? `<button type="button" class="msg-act-btn act-pin" title="${pinnedId === id ? "Открепить" : "Закрепить"}" aria-label="${pinnedId === id ? "Открепить" : "Закрепить"}">${ICON_PIN}<span class="msg-act-label">${pinnedId === id ? "Открепить" : "Закрепить"}</span></button>` : ""}
+        ${mine && !imgUrl && !voice ? `<button type="button" class="msg-act-btn act-edit" title="Изменить" aria-label="Изменить">${ICON_EDIT}<span class="msg-act-label">Изменить</span></button>` : ""}
         ${mine ? `<button type="button" class="msg-act-btn danger act-del" title="Удалить" aria-label="Удалить">${ICON_DEL}<span class="msg-act-label">Удалить</span></button>` : ""}
       </div>`;
 
@@ -1060,8 +1580,10 @@ function renderMessages(snap, shouldScroll = true) {
     } else {
       const senderProfile = partnerProfiles.get(m.senderId) || {};
       const otherColor = avatarColor(senderProfile, m.senderId);
-      const nameLine = currentChatType === "group"
-        ? `<div class="text-[11px] font-medium mb-0.5" style="color:${otherColor}">${escapeHtml(m.senderName || "Пользователь")}</div>`
+      const hasIdentity = !!(senderProfile.statusIcon || senderProfile.nameGradient);
+      const showName = currentChatType === "group" || hasIdentity;
+      const nameLine = showName
+        ? `<div class="text-[11px] font-medium mb-0.5">${identityInlineHtml(senderProfile, m.senderName || "Пользователь", { color: otherColor })}</div>`
         : "";
       row.innerHTML = `
         ${avatarHtml(senderProfile.avatarUrl, m.senderName, otherColor, "msg-avatar")}
@@ -1085,6 +1607,10 @@ function renderMessages(snap, shouldScroll = true) {
     row.querySelector(".act-reply")?.addEventListener("click", (e) => {
       e.stopPropagation();
       startReply(id);
+    });
+    row.querySelector(".act-pin")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePinned(id);
     });
     row.querySelectorAll(".msg-quote").forEach((q) => {
       q.addEventListener("click", (e) => {
@@ -1139,6 +1665,7 @@ function renderMessages(snap, shouldScroll = true) {
   else emptyChat.classList.add("hidden");
 
   if (currentChatId && shouldScroll) scrollToBottom();
+  wireVoicePlayers(messagesList);
   updateReadTicks();
   messagesAnimated = true;
 }
@@ -1169,7 +1696,11 @@ function startReply(messageId) {
   replyingTo = {
     messageId,
     senderName: m.senderId === myUid ? myName : (m.senderName || "Пользователь"),
-    textPreview: m.imageUrl ? "📷 Изображение" : String(m.text || "").slice(0, 140),
+    textPreview: m.imageUrl
+      ? "📷 Изображение"
+      : m.voiceData
+        ? "🎤 Голосовое сообщение"
+        : String(m.text || "").slice(0, 140),
   };
   replyBannerName.textContent = replyingTo.senderName;
   replyBannerText.textContent = replyingTo.textPreview || "Сообщение";
@@ -1202,6 +1733,11 @@ function jumpToMessage(messageId) {
 // ---------- Отправка / редактирование / удаление ----------
 async function handleSend() {
   if (!currentChatId) return;
+  const blocked = sendBlockedReason();
+  if (blocked) {
+    toast("Отправка заблокирована", blocked);
+    return;
+  }
   const text = messageInput.value.trim();
 
   if (editingMessageId) {
@@ -1224,8 +1760,13 @@ async function handleSend() {
   await sendMessage(text, null);
 }
 
-async function sendMessage(text, imageUrl) {
+async function sendMessage(text, imageUrl, voice = null) {
   if (!currentChatId) return;
+  const blocked = sendBlockedReason();
+  if (blocked) {
+    toast("Отправка заблокирована", blocked);
+    return;
+  }
   const reply = replyingTo ? { ...replyingTo } : null;
   try {
     const payload = {
@@ -1237,16 +1778,23 @@ async function sendMessage(text, imageUrl) {
       createdAt: serverTimestamp(),
       edited: false,
     };
+    if (voice && voice.dataUrl) {
+      payload.voiceData = voice.dataUrl;
+      payload.voiceDuration = Math.max(1, Math.round(Number(voice.duration) || 1));
+    }
     if (reply) payload.replyTo = reply;
     await addDoc(collection(db, "chats", currentChatId, "messages"), payload);
     await setDoc(doc(db, "chats", currentChatId), {
-      lastMessage: text || (imageUrl ? "Изображение" : ""),
+      lastMessage: text
+        || (voice ? "Голосовое сообщение" : "")
+        || (imageUrl ? "Изображение" : ""),
       lastMessageAt: serverTimestamp(),
     }, { merge: true });
     clearTyping();
     endReply();
+    recordSlowmodeSend();
     messageInput.value = "";
-    btnSend.disabled = true;
+    syncComposerButtons();
   } catch (err) {
     toast("Ошибка отправки", err.message);
   }
@@ -1257,8 +1805,8 @@ function startEdit(id, text) {
   endReply();
   messageInput.value = text;
   btnSend.textContent = "Сохранить";
-  btnSend.disabled = !text.trim();
   editBanner.classList.remove("hidden");
+  syncComposerButtons();
   messageInput.focus();
 }
 
@@ -1267,13 +1815,19 @@ function endEdit(clearInput = true) {
   editBanner.classList.add("hidden");
   btnSend.textContent = "Отправить";
   if (clearInput) messageInput.value = "";
-  btnSend.disabled = !messageInput.value.trim();
+  syncComposerButtons();
 }
 
 async function deleteMessage(id) {
   if (!confirm("Удалить это сообщение?")) return;
   try {
     await deleteDoc(doc(db, "chats", currentChatId, "messages", id));
+    const meta = chatsMap.get(currentChatId);
+    if (meta && meta.pinnedMessage && meta.pinnedMessage.messageId === id) {
+      await setDoc(doc(db, "chats", currentChatId), { pinnedMessage: null }, { merge: true }).catch(() => {});
+      meta.pinnedMessage = null;
+      updatePinnedBanner();
+    }
     if (editingMessageId === id) endEdit(true);
   } catch (err) {
     toast("Ошибка", err.message);
@@ -1296,7 +1850,7 @@ async function handleFile(e) {
     toast("Ошибка изображения", err.message);
   } finally {
     fileInput.value = "";
-    btnSend.disabled = !messageInput.value.trim();
+    syncComposerButtons();
   }
 }
 
@@ -1413,6 +1967,16 @@ function updateProfilePreview() {
     pendingAvatarUrl,
     profileName.value || myName,
     pendingAvatarColor
+  );
+  renderProfileNamePreview();
+}
+
+function renderProfileNamePreview() {
+  if (!profileNamePreview) return;
+  const name = profileName.value.trim() || myName || "Пользователь";
+  profileNamePreview.innerHTML = identityInlineHtml(
+    { ...(myProfile || {}), uid: myUid, displayName: name },
+    name
   );
 }
 
@@ -1538,6 +2102,7 @@ async function logout() {
 
 // ---------- Очистка ----------
 function resetUI() {
+  if (isRecording()) cancelRecording();
   chatHeader.classList.add("hidden");
   chatInputBar.classList.add("hidden");
   chatPlaceholder.classList.remove("hidden");
@@ -1546,7 +2111,11 @@ function resetUI() {
   replyBanner.classList.add("hidden");
   chatCallActions.classList.add("hidden");
   btnGroupInfo.classList.add("hidden");
+  pinnedBanner?.classList.add("hidden");
+  muteBanner?.classList.add("hidden");
+  chatLockNote?.classList.add("hidden");
   setCallPeer(null);
+  lastMessagesSnap = null;
   editingMessageId = null;
   replyingTo = null;
   stopTypingRefresh();
@@ -1554,7 +2123,7 @@ function resetUI() {
   messagesCache.clear();
   messageInput.value = "";
   btnSend.textContent = "Отправить";
-  btnSend.disabled = true;
+  syncComposerButtons();
   hideModalNow(profileModal);
   usernameBanner.classList.add("hidden");
   searchStatus.classList.add("hidden");
@@ -1573,6 +2142,8 @@ function stopAllListeners() {
   if (msgUnsub) { msgUnsub(); msgUnsub = null; }
   if (chatsUnsub) { chatsUnsub(); chatsUnsub = null; }
   if (profileUnsub) { profileUnsub(); profileUnsub = null; }
+  if (bannerUnsub) { bannerUnsub(); bannerUnsub = null; }
+  stopRestrictionsWatch();
   partnerSubs.forEach((u) => u());
   partnerSubs.clear();
   if (statusInterval) { clearInterval(statusInterval); statusInterval = null; }
@@ -1591,7 +2162,7 @@ function stopAllListeners() {
 // ---------- Слушатели ----------
 btnSend.addEventListener("click", handleSend);
 messageInput.addEventListener("input", () => {
-  btnSend.disabled = !messageInput.value.trim();
+  syncComposerButtons();
   if (messageInput.value.trim()) notifyTyping();
 });
 messageInput.addEventListener("keydown", (e) => {
@@ -1603,6 +2174,14 @@ messageInput.addEventListener("keydown", (e) => {
 fileInput.addEventListener("change", handleFile);
 btnCancelEdit.addEventListener("click", () => endEdit(true));
 btnCancelReply.addEventListener("click", endReply);
+pinnedJump?.addEventListener("click", () => {
+  const p = (chatsMap.get(currentChatId) || {}).pinnedMessage;
+  if (p && p.messageId) jumpToMessage(p.messageId);
+});
+btnUnpinPinned?.addEventListener("click", () => {
+  const p = (chatsMap.get(currentChatId) || {}).pinnedMessage;
+  if (p && p.messageId) togglePinned(p.messageId);
+});
 
 formSearch.addEventListener("submit", handleSearch);
 chatGeneral.addEventListener("click", () => openChat("general", "group"));
@@ -1617,6 +2196,7 @@ navAvatar.addEventListener("click", openProfile);
 btnProfileHeader.addEventListener("click", openProfile);
 btnSetUsername.addEventListener("click", openProfile);
 navLogout.addEventListener("click", logout);
+banLogout?.addEventListener("click", logout);
 
 btnAudioCall.addEventListener("click", () => startCall(false));
 btnVideoCall.addEventListener("click", () => startCall(true));
@@ -1671,6 +2251,14 @@ window.addEventListener("resize", () => {
       navRail.classList.remove("hidden");
     }
   }
+});
+
+initVoice({
+  onRecorded: async ({ dataUrl, duration }) => {
+    await sendMessage(null, null, { dataUrl, duration });
+  },
+  onError: (message) => toast("Голосовое сообщение", message),
+  onStateChange: () => syncComposerButtons(),
 });
 
 initGroups({

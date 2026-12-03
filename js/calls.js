@@ -2,6 +2,14 @@
 // Модуль сам подписывается на arch:auth / arch:unauth и не требует сборщика.
 import { auth, db } from "./auth.js";
 import {
+  startRingback,
+  stopRingback,
+  playCallConnected,
+  playCallEnded,
+  playMuteToggle,
+} from "./sound.js";
+import { setAvatarElement, safeAvatarUrl, openModal, closeModal } from "./utils.js";
+import {
   addDoc,
   collection,
   doc,
@@ -68,8 +76,8 @@ const RTC_CONFIG = {
 const AVATAR_COLORS = ["#1793d1", "#2b5278", "#e17076", "#7bc862", "#e5ca77", "#a695e7", "#ee7aae", "#6ec9cb"];
 const RING_TIMEOUT_MS = 45000;
 
-let me = null;               // { uid, name }
-let peer = null;             // { uid, name, color }
+let me = null;               // { uid, name, color, avatarUrl }
+let peer = null;             // { uid, name, color, avatarUrl }
 
 let pc = null;               // RTCPeerConnection
 let localStream = null;      // MediaStream
@@ -91,6 +99,8 @@ let answerTimeout = null;
 let ringId = null;
 let ringCtx = null;
 let incomingTimer = null;
+let connectedSoundPlayed = false;
+let ringbackActive = false;
 
 // ---------- Утилиты ----------
 function notify(title, body) {
@@ -189,11 +199,8 @@ function showIncoming(data) {
   const name = data.callerName || "Пользователь";
   if (incomingName) incomingName.textContent = name;
   if (incomingType) incomingType.textContent = data.withVideo ? "Видеозвонок" : "Аудиозвонок";
-  if (incomingAvatar) {
-    incomingAvatar.textContent = letter(name);
-    incomingAvatar.style.background = safeColor(data.callerColor, data.callerId);
-  }
-  incomingModal?.classList.remove("hidden");
+  setAvatarElement(incomingAvatar, data.callerAvatar, name, safeColor(data.callerColor, data.callerId));
+  openModal(incomingModal);
   startRingtone();
   if (incomingTimer) clearTimeout(incomingTimer);
   incomingTimer = setTimeout(() => {
@@ -213,7 +220,7 @@ function hideIncoming() {
     clearTimeout(incomingTimer);
     incomingTimer = null;
   }
-  incomingModal?.classList.add("hidden");
+  closeModal(incomingModal);
   stopRingtone();
 }
 
@@ -262,13 +269,10 @@ function stopRingtone() {
 }
 
 // ---------- Активное окно звонка ----------
-function showActiveUI(name, withVideo, color) {
-  activeModal?.classList.remove("hidden");
+function showActiveUI(name, withVideo, color, avatarUrl) {
+  openModal(activeModal);
   if (peerName) peerName.textContent = name;
-  if (peerAvatar) {
-    peerAvatar.textContent = letter(name);
-    peerAvatar.style.background = color || "#2b5278";
-  }
+  setAvatarElement(peerAvatar, avatarUrl, name, color || "#2b5278");
   audioView?.classList.toggle("hidden", !!withVideo);
   remoteVideo?.classList.toggle("hidden", !withVideo);
   btnCam?.classList.toggle("hidden", !withVideo);
@@ -283,7 +287,7 @@ function showActiveUI(name, withVideo, color) {
 }
 
 function hideActiveUI() {
-  activeModal?.classList.add("hidden");
+  closeModal(activeModal);
   if (remoteVideo) {
     remoteVideo.srcObject = null;
     remoteVideo.classList.add("hidden");
@@ -314,6 +318,17 @@ function startTimer() {
   callStartedAt = Date.now();
   updateTimer();
   timerId = setInterval(updateTimer, 1000);
+}
+
+function markConnected() {
+  if (ringbackActive) {
+    stopRingback();
+    ringbackActive = false;
+  }
+  if (!connectedSoundPlayed) {
+    connectedSoundPlayed = true;
+    playCallConnected();
+  }
 }
 
 function stopTimer() {
@@ -353,6 +368,7 @@ async function setupPeer(callId, ownCandidates) {
     }
     if (activeCall) {
       startTimer();
+      markConnected();
       setStatus("");
     }
   };
@@ -369,6 +385,7 @@ async function setupPeer(callId, ownCandidates) {
     if (!pc || !activeCall) return;
     if (pc.connectionState === "connected") {
       startTimer();
+      markConnected();
       setStatus("");
     } else if (pc.connectionState === "failed") {
       finishLocal("Соединение потеряно");
@@ -476,6 +493,7 @@ function attachCallDoc(callId) {
       finishLocal(endedMessage(data.endedReason));
       return;
     }
+    if (data.status === "connected") markConnected();
     if (activeCall.role === "caller" && data.answer && pc && !remoteDescSet) {
       applyAnswer(data.answer);
     }
@@ -486,13 +504,16 @@ function attachCallDoc(callId) {
 }
 
 // ---------- Очистка ----------
-function cleanupCall() {
+function cleanupCall(playEnded = false) {
   if (answerTimeout) {
     clearTimeout(answerTimeout);
     answerTimeout = null;
   }
   stopTimer();
   stopRingtone();
+  stopRingback();
+  ringbackActive = false;
+  if (playEnded) playCallEnded();
 
   if (callDocUnsub) {
     try { callDocUnsub(); } catch (_) { /* ignore */ }
@@ -522,13 +543,14 @@ function cleanupCall() {
   incoming = null;
   remoteDescSet = false;
   answerStarted = false;
+  connectedSoundPlayed = false;
   pendingCandidates = [];
   hideActiveUI();
   hideIncoming();
 }
 
 function finishLocal(message) {
-  cleanupCall();
+  cleanupCall(true);
   if (message) notify("Звонок", message);
 }
 
@@ -545,7 +567,7 @@ async function markEnded(callId, reason) {
 }
 
 async function abortCall(callId, message) {
-  cleanupCall();
+  cleanupCall(true);
   if (callId) await markEnded(callId, "error");
   if (message) notify("Звонок", message);
 }
@@ -560,6 +582,7 @@ export function setCallPeer(info) {
     uid: info.uid,
     name: info.name || "Пользователь",
     color: info.color || "#2b5278",
+    avatarUrl: safeAvatarUrl(info.avatarUrl),
   };
 }
 
@@ -586,8 +609,11 @@ export async function startCall(withVideo) {
   const callId = callRef.id;
 
   activeCall = { id: callId, role: "caller", withVideo: !!withVideo };
-  showActiveUI(peer.name, withVideo, peer.color);
+  connectedSoundPlayed = false;
+  showActiveUI(peer.name, withVideo, peer.color, peer.avatarUrl);
   setStatus("Вызов…");
+  startRingback();
+  ringbackActive = true;
 
   try {
     await setupPeer(callId, "callerCandidates");
@@ -601,9 +627,11 @@ export async function startCall(withVideo) {
     await setDoc(callRef, {
       callerId: me.uid,
       callerName: me.name,
-      callerColor: peer.color,
+      callerColor: me.color || peer.color || "#2b5278",
+      callerAvatar: me.avatarUrl || "",
       calleeId: peer.uid,
       calleeName: peer.name,
+      calleeAvatar: peer.avatarUrl || "",
       withVideo: !!withVideo,
       status: "ringing",
       offer: null,
@@ -635,8 +663,9 @@ export async function startCall(withVideo) {
 }
 
 export async function endCall() {
+  if (!activeCall) return;
   const call = activeCall;
-  cleanupCall();
+  cleanupCall(true);
   if (call) await markEnded(call.id, "hangup");
 }
 
@@ -665,10 +694,12 @@ async function acceptIncoming() {
     }
 
     activeCall = { id: callId, role: "callee", withVideo };
+    connectedSoundPlayed = false;
     showActiveUI(
       call.data.callerName || "Пользователь",
       withVideo,
-      safeColor(call.data.callerColor, call.data.callerId)
+      safeColor(call.data.callerColor, call.data.callerId),
+      call.data.callerAvatar
     );
 
     await setupPeer(callId, "calleeCandidates");
@@ -688,6 +719,7 @@ async function rejectIncoming() {
   if (!call) return;
   incoming = null;
   hideIncoming();
+  playCallEnded();
   await markEnded(call.id, "rejected");
 }
 
@@ -700,6 +732,7 @@ function toggleMic() {
   btnMic?.classList.toggle("call-ctrl-off", !track.enabled);
   btnMic?.setAttribute("aria-pressed", String(!track.enabled));
   btnMic?.setAttribute("title", track.enabled ? "Выключить микрофон" : "Включить микрофон");
+  playMuteToggle(!track.enabled);
 }
 
 function toggleCam() {
@@ -720,11 +753,31 @@ btnMic?.addEventListener("click", toggleMic);
 btnCam?.addEventListener("click", toggleCam);
 btnEnd?.addEventListener("click", () => endCall());
 
+// Горячая клавиша M — мгновенный мут микрофона во время звонка.
+document.addEventListener("keydown", (e) => {
+  if (!activeCall || e.code !== "KeyM" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  const tag = t && t.tagName ? t.tagName.toLowerCase() : "";
+  if (tag === "input" || tag === "textarea" || tag === "select" || (t && t.isContentEditable)) return;
+  e.preventDefault();
+  toggleMic();
+});
+
+// app.js передаёт актуальные имя/цвет/аватар профиля.
+window.addEventListener("arch:me", (e) => {
+  if (!me) return;
+  const d = e.detail || {};
+  if (d.uid && d.uid !== me.uid) return;
+  if (d.name) me.name = d.name;
+  if (d.color) me.color = d.color;
+  me.avatarUrl = safeAvatarUrl(d.avatarUrl);
+});
+
 window.addEventListener("arch:auth", (e) => {
   const user = e.detail && e.detail.user;
   if (!user) return;
   if (me && me.uid === user.uid) return;
-  me = { uid: user.uid, name: user.displayName || "Пользователь" };
+  me = { uid: user.uid, name: user.displayName || "Пользователь", color: "", avatarUrl: "" };
   startIncomingListener();
 });
 

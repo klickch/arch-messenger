@@ -164,6 +164,11 @@
 
   <!-- ===== ОСНОВНОЕ ПРИЛОЖЕНИЕ ===== -->
   <div id="app-main" class="hidden flex flex-col bg-tg-bg">
+    <!-- Глобальное объявление администрации -->
+    <div id="system-banner" class="hidden shrink-0 system-banner">
+      <span id="system-banner-text"></span>
+    </div>
+
     <div class="flex-1 min-h-0 flex flex-col md:flex-row">
 
       <!-- Навигационная панель: вертикальная на ПК, нижняя на мобильных -->
@@ -176,6 +181,9 @@
           <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
         </button>
         <div class="hidden md:block md:flex-1"></div>
+        <button id="btn-admin-terminal" class="hidden nav-btn admin-nav-btn" title="Админ-консоль" aria-label="Админ-консоль">
+          <span class="admin-nav-glyph">&gt;_</span>
+        </button>
         <button id="nav-logout" class="nav-btn text-red-400/80 hover:text-red-400" title="Выход">
           <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
         </button>
@@ -213,6 +221,7 @@
               <div id="general-preview" class="text-xs text-tg-muted truncate">Общий чат для всех</div>
             </div>
             <div id="general-time" class="text-[10px] text-tg-muted shrink-0"></div>
+            <span id="general-unread" class="unread-badge hidden" aria-live="polite"></span>
           </button>
 
           <div class="text-[11px] font-semibold uppercase tracking-wider text-tg-muted px-3 mt-3 mb-1">Чаты</div>
@@ -249,6 +258,22 @@
           </div>
         </header>
 
+        <!-- Закреплённое сообщение -->
+        <div id="pinned-banner" class="hidden shrink-0 bg-tg-panel border-b border-black/30 px-3 md:px-5 py-2 items-center gap-2">
+          <button id="pinned-jump" type="button" class="flex items-center gap-2 min-w-0 flex-1 text-left" title="Перейти к закреплённому сообщению">
+            <span class="pinned-icon shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"></path></svg>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span id="pinned-author" class="block text-[11px] text-arch-blue truncate"></span>
+              <span id="pinned-text" class="block text-xs text-tg-muted truncate"></span>
+            </span>
+          </button>
+          <button id="btn-unpin-pinned" type="button" class="text-tg-muted hover:text-white p-1 shrink-0" title="Открепить сообщение" aria-label="Открепить сообщение">
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+
         <div class="flex-1 min-h-0 relative">
           <div id="chat-main" class="h-full overflow-y-auto px-3 md:px-6 py-4">
             <div id="messages-list" class="flex flex-col gap-1.5"></div>
@@ -282,7 +307,22 @@
         </div>
 
         <div id="chat-input-bar" class="hidden shrink-0 bg-tg-panel border-t border-black/30 px-3 md:px-5 py-3">
-          <div class="flex items-end gap-2">
+          <div id="mute-banner" class="hidden mute-banner">
+            <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"></path><line x1="22" y1="9" x2="16" y2="15"></line><line x1="16" y1="9" x2="22" y2="15"></line></svg>
+            <span id="mute-banner-text"></span>
+          </div>
+          <div id="chat-lock-note" class="hidden lock-note">
+            <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+            <span id="lock-note-text"></span>
+          </div>
+          <div id="voice-recording-bar" class="hidden items-center gap-3">
+            <button id="btn-cancel-voice" type="button" class="shrink-0 p-2 rounded-lg text-red-400 hover:bg-white/5" title="Отменить запись" aria-label="Отменить запись">✕</button>
+            <span id="voice-rec-timer" class="shrink-0 text-sm font-semibold tabular-nums text-white">0:00</span>
+            <span class="voice-rec-dot shrink-0" aria-hidden="true"></span>
+            <span class="flex-1 text-xs text-tg-muted truncate">Идёт запись голосового сообщения…</span>
+            <button id="btn-stop-voice" type="button" class="shrink-0 bg-arch-blue hover:bg-arch-blueHover text-white px-4 py-2.5 rounded-xl font-semibold text-sm transition-colors" title="Отправить голосовое">Отправить</button>
+          </div>
+          <div id="chat-input-row" class="flex items-end gap-2">
             <label class="cursor-pointer p-2 rounded-lg hover:bg-tg-hover text-tg-muted hover:text-arch-blue transition-colors shrink-0" title="Прикрепить изображение">
               <input type="file" id="file-input" accept="image/*" class="hidden" />
               <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
@@ -291,6 +331,9 @@
               <input type="text" id="message-input" autocomplete="off" maxlength="4000" enterkeyhint="send" class="w-full bg-tg-bg border border-white/10 rounded-xl px-4 py-2.5 text-sm text-tg-text focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none transition" placeholder="Сообщение…" />
             </div>
             <button id="btn-send" class="shrink-0 bg-arch-blue hover:bg-arch-blueHover text-white px-4 md:px-5 py-2.5 rounded-xl font-semibold text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed">Отправить</button>
+            <button id="btn-mic" type="button" class="shrink-0 p-2.5 rounded-xl bg-arch-blue hover:bg-arch-blueHover text-white transition-colors" title="Записать голосовое сообщение" aria-label="Записать голосовое сообщение">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+            </button>
           </div>
         </div>
       </main>
@@ -404,6 +447,7 @@
         <div>
           <label class="block text-xs font-medium text-tg-muted mb-1">Отображаемое имя</label>
           <input id="profile-name" type="text" maxlength="40" class="w-full bg-tg-bg border border-white/10 rounded-lg px-3 py-2.5 text-sm text-tg-text focus:border-arch-blue focus:ring-1 focus:ring-arch-blue outline-none" placeholder="Ваше имя" />
+          <div class="mt-1 text-[11px] text-tg-muted">Предпросмотр: <span id="profile-name-preview" class="font-medium"></span></div>
         </div>
         <div>
           <label class="block text-xs font-medium text-tg-muted mb-1">Юзернейм</label>
@@ -488,6 +532,106 @@
       </div>
     </div>
     </div>
+  </div>
+
+  <!-- ===== СТАТУС-ИКОНКА ===== -->
+  <div id="status-icon-modal" class="hidden fixed inset-0 z-[90] flex items-center justify-center p-4 modal-overlay">
+    <div class="modal-panel w-full max-w-sm bg-tg-panel rounded-2xl border border-white/10 shadow-2xl overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-white/5">
+        <h3 class="font-semibold text-lg">Статус</h3>
+        <button id="status-icon-close" class="text-tg-muted hover:text-white p-1 transition-colors" title="Закрыть" aria-label="Закрыть">
+          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="p-5">
+        <div class="flex items-center gap-4 mb-4">
+          <div class="status-icon-hero">
+            <img id="status-icon-img" src="" width="48" height="48" alt="" />
+          </div>
+          <h4 id="status-icon-title" class="text-xl font-semibold min-w-0 truncate"></h4>
+        </div>
+        <div class="status-icon-block">
+          <div class="status-icon-label">За что выдано</div>
+          <p id="status-icon-reason" class="text-sm text-tg-muted leading-relaxed"></p>
+        </div>
+        <div class="status-icon-block">
+          <div class="status-icon-label">Как получить</div>
+          <p id="status-icon-howto" class="text-sm text-tg-muted leading-relaxed"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== ЭКРАН БЛОКИРОВКИ ===== -->
+  <div id="ban-screen" class="hidden fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#0a0f16]">
+    <div class="w-full max-w-md text-center">
+      <div class="ban-shield mx-auto mb-5">
+        <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><line x1="4" y1="4" x2="20" y2="20"></line></svg>
+      </div>
+      <h2 class="text-2xl font-bold text-white mb-2">Доступ заблокирован</h2>
+      <p class="text-sm text-tg-muted mb-1">Администрация ArchMessenger ограничила ваш доступ.</p>
+      <p id="ban-until" class="text-sm text-amber-300 mb-4"></p>
+      <div class="bg-white/5 border border-white/10 rounded-xl px-4 py-3 mb-6 text-left">
+        <div class="text-[10px] uppercase tracking-wider text-tg-muted mb-1">Причина</div>
+        <p id="ban-reason" class="text-sm text-tg-text break-words"></p>
+      </div>
+      <button id="ban-logout" class="w-full bg-arch-blue hover:bg-arch-blueHover text-white font-semibold py-3 rounded-xl transition-colors">Выйти из аккаунта</button>
+    </div>
+  </div>
+
+  <!-- ===== АДМИН-ТЕРМИНАЛ ===== -->
+  <div id="admin-terminal" class="hidden fixed inset-0 z-[80] admin-term-overlay">
+    <div id="admin-term-backdrop" class="absolute inset-0 bg-black/55"></div>
+    <section class="admin-term-panel" role="dialog" aria-modal="true" aria-label="Админ-консоль">
+      <header class="admin-term-head">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="admin-term-glyph">&gt;_</span>
+          <span class="text-xs font-semibold tracking-wide text-white truncate">root@archmessenger</span>
+        </div>
+        <button id="admin-term-close" type="button" class="admin-term-close" title="Закрыть (Esc)" aria-label="Закрыть консоль">✕</button>
+      </header>
+      <div id="admin-term-output" class="admin-term-output" aria-live="polite"></div>
+
+      <div id="admin-icon-builder" class="hidden admin-icon-builder">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <div class="text-xs font-semibold text-white">Конструктор иконки <span id="icon-builder-target" class="text-arch-blue"></span></div>
+          <button id="icon-cancel" type="button" class="admin-term-mini-btn">Отмена</button>
+        </div>
+        <div class="admin-icon-layout">
+          <div>
+            <div id="icon-grid" class="icon-grid" aria-label="Пиксельная сетка 16 на 16"></div>
+            <div class="flex items-center gap-2 mt-2">
+              <button id="icon-eraser" type="button" class="admin-term-mini-btn">Ластик</button>
+              <button id="icon-clear" type="button" class="admin-term-mini-btn">Очистить</button>
+              <input id="icon-upload-input" type="file" accept="image/svg+xml,image/png" class="hidden" />
+              <button id="icon-upload-btn" type="button" class="admin-term-mini-btn">Загрузить SVG/PNG</button>
+            </div>
+            <div id="icon-palette" class="icon-palette" aria-label="Палитра цветов"></div>
+          </div>
+          <div class="admin-icon-fields">
+            <div class="flex items-center gap-3 mb-2">
+              <div id="icon-preview" class="icon-preview"></div>
+              <span class="text-[11px] text-tg-muted">16×16, до 30 КБ</span>
+            </div>
+            <label class="admin-term-label">Название
+              <input id="icon-title-input" type="text" maxlength="80" placeholder="Например, Legend" />
+            </label>
+            <label class="admin-term-label">За что выдано
+              <input id="icon-reason-input" type="text" maxlength="500" placeholder="За что пользователь получил иконку" />
+            </label>
+            <label class="admin-term-label">Как получить
+              <input id="icon-howto-input" type="text" maxlength="500" placeholder="Как получить такую иконку" />
+            </label>
+            <button id="icon-apply" type="button" class="admin-term-apply">Применить иконку</button>
+          </div>
+        </div>
+      </div>
+
+      <form id="admin-term-form" class="admin-term-form" autocomplete="off">
+        <span class="admin-term-prompt">admin@arch:~$</span>
+        <input id="admin-term-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="help" aria-label="Команда" />
+      </form>
+    </section>
   </div>
 
   <!-- Уведомление о новом сообщении -->

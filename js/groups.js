@@ -10,6 +10,7 @@ import {
   closeModal,
   hideModalNow,
 } from "./utils.js";
+import { registerProfile, identityInlineHtml } from "./admin.js";
 import {
   addDoc,
   arrayRemove,
@@ -225,7 +226,10 @@ async function loadProfile(uid) {
         username: data.username || "",
         color: safeColor(data.avatarColor, uid),
         avatarUrl: safeAvatarUrl(data.avatarUrl),
+        nameGradient: data.nameGradient || null,
+        statusIcon: data.statusIcon || null,
       };
+      registerProfile({ ...prof, avatarColor: data.avatarColor, username: data.username });
       infoProfiles.set(uid, prof);
       return prof;
     })
@@ -358,7 +362,7 @@ async function renderInfo() {
     row.innerHTML = `
       ${avatarHtml(p.avatarUrl, p.displayName, safeColor(p.color, uid), "group-member-avatar")}
       <div class="min-w-0 flex-1">
-        <div class="group-member-name truncate">${escapeHtml(p.displayName || "Пользователь")}${uid === myUid ? " (вы)" : ""}</div>
+        <div class="group-member-name truncate">${identityInlineHtml(p, p.displayName || "Пользователь", { className: "truncate" })}${uid === myUid ? " (вы)" : ""}</div>
         <div class="group-member-uname truncate">${p.username ? "@" + escapeHtml(p.username) : "&nbsp;"}</div>
       </div>
       ${badge}

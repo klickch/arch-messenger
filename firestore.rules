@@ -3,9 +3,40 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // Вспомогательные функции
+    function userData(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    // Супер-администратор: ник в users/{uid}.username И подтверждение
+    // в реестре usernames/{username} указывает на тот же uid.
+    function isSuperAdmin() {
+      return request.auth != null
+        && (userData(request.auth.uid).get('username', '') == "klickch"
+            || userData(request.auth.uid).get('username', '') == "klickch2")
+        && get(/databases/$(database)/documents/usernames/$(userData(request.auth.uid).get('username', ''))).data.uid == request.auth.uid;
+    }
+
     function isChatMember(chatId) {
       return request.auth != null
         && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members;
+    }
+
+    function chatIsLocked(chatId) {
+      return get(/databases/$(database)/documents/chats/$(chatId)).data.get('locked', false) == true;
+    }
+
+    // Бан/мут активен, пока флаг true и срок не истёк (null = бессрочно).
+    // until может прийти как int или float — принимаем оба типа.
+    function restrictionActive(flag, until) {
+      return flag == true
+        && (until == null
+            || ((until is int || until is float) && until > request.time.toMillis()));
+    }
+
+    function senderRestricted(uid) {
+      let d = userData(uid);
+      return restrictionActive(d.get('banned', false), d.get('banUntil', null))
+          || restrictionActive(d.get('muted', false), d.get('muteUntil', null));
     }
 
     function isCallParticipant(callId) {
@@ -16,24 +47,36 @@ service cloud.firestore {
     }
 
     // Профили: авторизованный пользователь может прочитать конкретный
-    // документ (get), но не выгрузить список всех пользователей.
-    // Пишет и удаляет только владелец.
+    // документ (get). Список users доступен только супер-админу
+    // (команды online/stats). Обычный пользователь не может менять
+    // служебные поля бана, мута, градиента и статус-иконки.
     match /users/{userId} {
+      function sensitiveFields() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return changed.hasAny(['banned', 'banUntil', 'banReason', 'muted', 'muteUntil', 'muteReason', 'nameGradient', 'statusIcon']);
+      }
       allow get: if request.auth != null;
-      allow list: if false;
-      allow create, update: if request.auth != null
-        && request.auth.uid == userId;
+      allow list: if isSuperAdmin();
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && !request.resource.data.keys().hasAny(['banned', 'banUntil', 'banReason', 'muted', 'muteUntil', 'muteReason', 'nameGradient', 'statusIcon']);
+      allow update: if request.auth != null
+        && (
+          (request.auth.uid == userId && !sensitiveFields())
+          || isSuperAdmin()
+        );
       allow delete: if request.auth != null
-        && request.auth.uid == userId;
+        && (request.auth.uid == userId || isSuperAdmin());
     }
 
     // Реестр @username -> uid.
     // Публичный get нужен, чтобы проверить занятость ника при регистрации
-    // (аккаунт ещё не создан). Список закрыт — перебрать ники нельзя.
+    // (аккаунт ещё не создан). Список закрыт — перебрать ники нельзя,
+    // кроме супер-админа (нужен для stats).
     // Запись/удаление — только владелец uid.
     match /usernames/{username} {
       allow get: if true;
-      allow list: if false;
+      allow list: if isSuperAdmin();
       allow create: if request.auth != null
         && request.resource.data.uid == request.auth.uid;
       allow update: if request.auth != null
@@ -82,11 +125,11 @@ service cloud.firestore {
           && request.auth.uid in request.resource.data.members
           && request.resource.data.members.hasAll(resource.data.members);
       }
-      // Владелец: название, участники, роли, удаление.
+      // Владелец: название, участники, роли, аватарка, удаление.
       function ownerManage() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return myRole() == "owner"
-          && changed.hasOnly(['members', 'roles', 'title', 'lastMessage', 'lastMessageAt', 'typing', 'lastRead'])
+          && changed.hasOnly(['members', 'roles', 'title', 'avatarUrl', 'lastMessage', 'lastMessageAt', 'typing', 'lastRead'])
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.type == resource.data.type
           && request.resource.data.title is string
@@ -98,11 +141,11 @@ service cloud.firestore {
           && request.resource.data.roles[resource.data.ownerId] == "owner";
       }
       // Админ: добавляет участников и удаляет обычных участников.
-      // Владельца и название трогать нельзя.
+      // Владельца и название трогать нельзя; аватарку менять можно.
       function adminManage() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return myRole() == "admin"
-          && changed.hasOnly(['members', 'roles', 'lastMessage', 'lastMessageAt', 'typing', 'lastRead'])
+          && changed.hasOnly(['members', 'roles', 'avatarUrl', 'lastMessage', 'lastMessageAt', 'typing', 'lastRead'])
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.type == resource.data.type
           && request.resource.data.title == resource.data.title
@@ -124,10 +167,49 @@ service cloud.firestore {
           && !(request.auth.uid in request.resource.data.get('roles', {}).keys());
       }
 
+      // Закреплённое сообщение: в ЛС — оба участника, в группах — owner/admin.
+      function pinnedUpdate() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let pinned = request.resource.data.get('pinnedMessage', null);
+        return changed.hasOnly(['pinnedMessage'])
+          && (
+            pinned == null
+            || (
+              pinned is map
+              && pinned.get('messageId', '') is string
+              && pinned.get('messageId', '').size() > 0
+              && pinned.get('messageId', '').size() <= 160
+              && pinned.get('senderName', '') is string
+              && pinned.get('senderName', '').size() <= 120
+              && pinned.get('textPreview', '') is string
+              && pinned.get('textPreview', '').size() <= 300
+            )
+          )
+          && (
+            (resource.data.type == "dm" && request.auth.uid in resource.data.members)
+            || (
+              resource.data.type == "group"
+              && chatId != "general"
+              && (myRole() == "owner" || myRole() == "admin")
+            )
+          );
+      }
+
+      // Супер-админ управляет служебными полями любого чата,
+      // но не может подменить тип/владельца/участников произвольно.
+      function superAdminChatUpdate() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return changed.hasOnly([
+          'slowmodeSeconds', 'locked', 'lockReason',
+          'lastMessage', 'lastMessageAt', 'typing', 'lastRead',
+          'members', 'roles', 'title', 'avatarUrl', 'pinnedMessage'
+        ]);
+      }
+
       allow get: if request.auth != null
-        && (resource == null || request.auth.uid in resource.data.members);
+        && (resource == null || request.auth.uid in resource.data.members || isSuperAdmin());
       allow list: if request.auth != null
-        && request.auth.uid in resource.data.members;
+        && (request.auth.uid in resource.data.members || isSuperAdmin());
       allow create: if request.auth != null
         && request.resource.data.members is list
         && request.auth.uid in request.resource.data.members
@@ -148,6 +230,8 @@ service cloud.firestore {
       allow update: if request.auth != null && (
         (isMember() && metaOnly())
         || generalJoin()
+        || pinnedUpdate()
+        || (isSuperAdmin() && superAdminChatUpdate())
         || (
           resource.data.type == "group"
           && chatId != "general"
@@ -155,9 +239,12 @@ service cloud.firestore {
         )
       );
       allow delete: if request.auth != null
-        && resource.data.type == "group"
-        && chatId != "general"
-        && resource.data.ownerId == request.auth.uid;
+        && (
+          (resource.data.type == "group"
+            && chatId != "general"
+            && resource.data.ownerId == request.auth.uid)
+          || isSuperAdmin()
+        );
     }
 
     // Сообщения: читают участники чата; создаёт автор от своего имени.
@@ -165,10 +252,17 @@ service cloud.firestore {
     // Любой участник чата может менять ТОЛЬКО поле reactions
     // (поставить/снять эмодзи), не трогая остальные поля.
     match /chats/{chatId}/messages/{messageId} {
-      allow read: if isChatMember(chatId);
+      allow read: if isChatMember(chatId) || isSuperAdmin();
       allow create: if request.auth != null
         && request.auth.uid == request.resource.data.senderId
-        && isChatMember(chatId);
+        && (
+          isSuperAdmin()
+          || (
+            isChatMember(chatId)
+            && !senderRestricted(request.auth.uid)
+            && !chatIsLocked(chatId)
+          )
+        );
       allow update: if request.auth != null
         && isChatMember(chatId)
         && (
@@ -188,7 +282,14 @@ service cloud.firestore {
           )
         );
       allow delete: if request.auth != null
-        && request.auth.uid == resource.data.senderId;
+        && (request.auth.uid == resource.data.senderId || isSuperAdmin());
+    }
+
+    // Глобальный баннер администрации. Читают все авторизованные,
+    // пишет только супер-админ.
+    match /system/banner {
+      allow read: if request.auth != null;
+      allow write: if isSuperAdmin();
     }
 
     // Звонки: сигналинг WebRTC. Доступ только у звонящего и вызываемого.
