@@ -46,6 +46,28 @@ service cloud.firestore {
       ];
     }
 
+    // Есть ли у звонящего и вызываемого существующий личный чат.
+    // id личного чата детерминирован, поэтому проверяем оба порядка uid.
+    function dmChatId(a, b) {
+      return 'dm_' + a + '_' + b;
+    }
+    function hasDirectChat(otherId) {
+      let firstId = dmChatId(request.auth.uid, otherId);
+      let secondId = dmChatId(otherId, request.auth.uid);
+      return (exists(/databases/$(database)/documents/chats/$(firstId))
+              && get(/databases/$(database)/documents/chats/$(firstId)).data.get('type', '') == 'dm')
+          || (exists(/databases/$(database)/documents/chats/$(secondId))
+              && get(/databases/$(database)/documents/chats/$(secondId)).data.get('type', '') == 'dm');
+    }
+
+    // users/{callee}.privacy.calls: all | contacts | nobody.
+    // Для contacts звонок разрешён только при наличии личного чата.
+    function callPrivacyAllows(calleeId) {
+      let mode = userData(calleeId).get('privacy', {}).get('calls', 'all');
+      return mode != 'nobody'
+        && (mode != 'contacts' || hasDirectChat(calleeId));
+    }
+
     // Профили: авторизованный пользователь может прочитать конкретный
     // документ (get). Список users доступен только супер-админу
     // (команды online/stats). Обычный пользователь не может менять
@@ -55,14 +77,26 @@ service cloud.firestore {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return changed.hasAny(['banned', 'banUntil', 'banReason', 'muted', 'muteUntil', 'muteReason', 'nameGradient', 'statusIcon']);
       }
+      // uiStyle и privacy — обычные пользовательские настройки, не служебные.
+      // Проверяем только допустимые значения, чтобы не хранить мусор.
+      function validProfilePrefs() {
+        let d = request.resource.data;
+        let p = d.get('privacy', {});
+        return d.get('uiStyle', 'telegram') in ['telegram', 'material3', 'liquid-glass']
+          && p is map
+          && p.get('lastSeen', 'all') in ['all', 'nobody']
+          && p.get('calls', 'all') in ['all', 'contacts', 'nobody']
+          && p.get('groupInvites', 'all') in ['all', 'nobody'];
+      }
       allow get: if request.auth != null;
       allow list: if isSuperAdmin();
       allow create: if request.auth != null
         && request.auth.uid == userId
+        && validProfilePrefs()
         && !request.resource.data.keys().hasAny(['banned', 'banUntil', 'banReason', 'muted', 'muteUntil', 'muteReason', 'nameGradient', 'statusIcon']);
       allow update: if request.auth != null
         && (
-          (request.auth.uid == userId && !sensitiveFields())
+          (request.auth.uid == userId && !sensitiveFields() && validProfilePrefs())
           || isSuperAdmin()
         );
       allow delete: if request.auth != null
@@ -305,7 +339,8 @@ service cloud.firestore {
         && request.resource.data.calleeId is string
         && request.resource.data.calleeId != request.auth.uid
         && request.resource.data.withVideo is bool
-        && request.resource.data.status == "ringing";
+        && request.resource.data.status == "ringing"
+        && callPrivacyAllows(request.resource.data.calleeId);
       // Участники могут обновлять offer/answer/status, но не личности
       // участников, тип звонка и время создания.
       allow update: if request.auth != null

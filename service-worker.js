@@ -1,4 +1,4 @@
-const CACHE_NAME = "archmessenger-v9";
+const CACHE_NAME = "archmessenger-v10";
 const ASSETS = [
   "./",
   "./index.html",

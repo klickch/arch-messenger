@@ -5,6 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0e1621" />
   <script>
+    // Стиль интерфейса применяем до первой отрисовки, чтобы не было
+    // вспышки стандартной темы при загрузке приложения.
+    (function () {
+      var style = "telegram";
+      try {
+        var saved = localStorage.getItem("arch_ui_style");
+        if (saved === "telegram" || saved === "material3" || saved === "liquid-glass") {
+          style = saved;
+        }
+      } catch (_) { /* приватный режим — используем стиль по умолчанию */ }
+      document.documentElement.setAttribute("data-ui-style", style);
+    })();
+  </script>
+  <script>
     // Мгновенно применяем сохранённую тему до загрузки Firestore,
     // чтобы не было мерцания основного акцента и палитры.
     (function () {
@@ -466,6 +480,56 @@
           <div class="flex items-center gap-2 mt-2">
             <input id="theme-color-input" type="color" value="#1793d1" class="theme-color-input" aria-label="Свой цвет темы" />
             <span class="text-xs text-tg-muted">Свой цвет</span>
+          </div>
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-xs font-medium text-tg-muted">Стиль интерфейса</label>
+            <span id="ui-style-current-label" class="text-[11px] text-tg-muted"></span>
+          </div>
+          <div class="ui-style-grid" role="group" aria-label="Стиль интерфейса">
+            <button type="button" class="ui-style-card" data-ui-card="telegram" aria-pressed="true">
+              <span class="ui-style-preview ui-style-preview--telegram" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-style-name">Telegram</span>
+              <span class="ui-style-desc">Классика</span>
+            </button>
+            <button type="button" class="ui-style-card" data-ui-card="material3" aria-pressed="false">
+              <span class="ui-style-preview ui-style-preview--material3" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-style-name">Material 3</span>
+              <span class="ui-style-desc">Выразительный</span>
+            </button>
+            <button type="button" class="ui-style-card" data-ui-card="liquid-glass" aria-pressed="false">
+              <span class="ui-style-preview ui-style-preview--liquid" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-style-name">Liquid Glass</span>
+              <span class="ui-style-desc">Стекло</span>
+            </button>
+          </div>
+        </div>
+        <div class="pt-1 border-t border-white/5">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-tg-muted mb-2">Конфиденциальность</div>
+          <div class="space-y-2.5">
+            <label class="block">
+              <span class="block text-xs text-tg-muted mb-1">Кто видит статус «был(а) в сети»</span>
+              <select id="privacy-last-seen" class="privacy-select w-full bg-tg-bg border border-white/10 rounded-lg px-3 py-2.5 text-sm text-tg-text outline-none focus:border-arch-blue focus:ring-1 focus:ring-arch-blue">
+                <option value="all">Все</option>
+                <option value="nobody">Никто — показывать «был(а) недавно»</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="block text-xs text-tg-muted mb-1">Кто может звонить</span>
+              <select id="privacy-calls" class="privacy-select w-full bg-tg-bg border border-white/10 rounded-lg px-3 py-2.5 text-sm text-tg-text outline-none focus:border-arch-blue focus:ring-1 focus:ring-arch-blue">
+                <option value="all">Все</option>
+                <option value="contacts">Только из личных чатов</option>
+                <option value="nobody">Никто</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="block text-xs text-tg-muted mb-1">Кто может добавлять в группы</span>
+              <select id="privacy-group-invites" class="privacy-select w-full bg-tg-bg border border-white/10 rounded-lg px-3 py-2.5 text-sm text-tg-text outline-none focus:border-arch-blue focus:ring-1 focus:ring-arch-blue">
+                <option value="all">Все</option>
+                <option value="nobody">Никто</option>
+              </select>
+            </label>
           </div>
         </div>
         <p id="profile-error" class="hidden text-xs text-red-400"></p>

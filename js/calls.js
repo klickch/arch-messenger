@@ -102,6 +102,8 @@ let incomingTimer = null;
 let connectedSoundPlayed = false;
 let ringbackActive = false;
 
+const CALL_PRIVACY_BLOCKED = "Пользователь ограничил входящие звонки";
+
 // ---------- Утилиты ----------
 function notify(title, body) {
   window.dispatchEvent(
@@ -586,6 +588,20 @@ export function setCallPeer(info) {
   };
 }
 
+// Проверяем настройку users/{peer}.privacy.calls перед созданием звонка.
+// "contacts" разрешает звонки только при наличии существующего личного чата.
+async function canCallPeer() {
+  if (!me || !peer) return false;
+  const snap = await getDoc(doc(db, "users", peer.uid));
+  const privacy = snap.exists() ? (snap.data().privacy || {}) : {};
+  const mode = String(privacy.calls || "all");
+  if (mode === "nobody") return false;
+  if (mode !== "contacts") return true;
+  const dmId = "dm_" + [me.uid, peer.uid].sort().join("_");
+  const dm = await getDoc(doc(db, "chats", dmId));
+  return dm.exists() && dm.data().type === "dm";
+}
+
 export async function startCall(withVideo) {
   if (!me) return;
   if (!peer) {
@@ -602,6 +618,16 @@ export async function startCall(withVideo) {
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     notify("Звонок", "Браузер не поддерживает звонки.");
+    return;
+  }
+
+  try {
+    if (!(await canCallPeer())) {
+      notify("Звонок", CALL_PRIVACY_BLOCKED);
+      return;
+    }
+  } catch (_) {
+    notify("Звонок", "Не удалось проверить настройки звонка.");
     return;
   }
 
@@ -658,7 +684,11 @@ export async function startCall(withVideo) {
     console.warn(err);
     cleanupCall();
     await markEnded(callId, "error");
-    notify("Ошибка звонка", "Не удалось начать звонок. Попробуйте ещё раз.");
+    if (err && err.code === "permission-denied") {
+      notify("Звонок", CALL_PRIVACY_BLOCKED);
+    } else {
+      notify("Ошибка звонка", "Не удалось начать звонок. Попробуйте ещё раз.");
+    }
   }
 }
 

@@ -1,4 +1,5 @@
 {
+  "id": "/arch-messenger/",
   "name": "ArchMessenger",
   "short_name": "ArchMessenger",
   "description": "Быстрый и лёгкий мессенджер на Firebase и GitHub Pages",
@@ -10,10 +11,22 @@
   "theme_color": "#0e1621",
   "icons": [
     {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "maskable any"
+      "purpose": "any"
     }
   ],
   "categories": ["social", "communication"],

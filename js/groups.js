@@ -28,6 +28,11 @@ import {
 const $ = (id) => document.getElementById(id);
 
 const AVATAR_COLORS = ["#1793d1", "#2b5278", "#e17076", "#7bc862", "#e5ca77", "#a695e7", "#ee7aae", "#6ec9cb"];
+const GROUP_INVITE_BLOCKED = "Пользователь запретил добавлять себя в группы";
+
+function groupInvitesBlocked(profile) {
+  return !!profile && !!profile.privacy && profile.privacy.groupInvites === "nobody";
+}
 
 let ctx = {
   onCreated: () => {},
@@ -154,6 +159,10 @@ async function searchMember(e) {
       showStatus(statusEl, "Вы уже владелец группы", true);
       return;
     }
+    if (groupInvitesBlocked(found.profile)) {
+      showStatus(statusEl, GROUP_INVITE_BLOCKED, true);
+      return;
+    }
     if (selectedMembers.some((m) => m.uid === found.uid)) {
       showStatus(statusEl, "Этот пользователь уже добавлен", true);
       return;
@@ -186,6 +195,18 @@ async function createGroup() {
   }
 
   const myUid = auth.currentUser.uid;
+  if (selectedMembers.length) {
+    try {
+      const blocked = await Promise.all(selectedMembers.map(async (m) => {
+        const snap = await getDoc(doc(db, "users", m.uid));
+        return snap.exists() && groupInvitesBlocked(snap.data());
+      }));
+      if (blocked.some(Boolean)) {
+        showStatus(errorEl, GROUP_INVITE_BLOCKED, true);
+        return;
+      }
+    } catch (_) { /* сеть недоступна — проверка повторится на сервере */ }
+  }
   const members = [myUid, ...selectedMembers.map((m) => m.uid)];
   const roles = { [myUid]: "owner" };
   selectedMembers.forEach((m) => { roles[m.uid] = "member"; });
@@ -413,6 +434,10 @@ async function addMember(e) {
     }
     if (found.uid === auth.currentUser.uid || (infoChat.members || []).includes(found.uid)) {
       showStatus(statusEl, "Этот пользователь уже в группе", true);
+      return;
+    }
+    if (groupInvitesBlocked(found.profile)) {
+      showStatus(statusEl, GROUP_INVITE_BLOCKED, true);
       return;
     }
     await updateDoc(doc(db, "chats", infoChatId), {

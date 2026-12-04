@@ -150,6 +150,11 @@ const profileAvatarStatus = $("profile-avatar-status");
 const themePresetsEl = $("theme-presets");
 const themeColorInput = $("theme-color-input");
 const themeCurrentLabel = $("theme-current-label");
+const uiStyleCards = document.querySelectorAll("[data-ui-card]");
+const uiStyleCurrentLabel = $("ui-style-current-label");
+const privacyLastSeen = $("privacy-last-seen");
+const privacyCalls = $("privacy-calls");
+const privacyGroupInvites = $("privacy-group-invites");
 
 const msgNotice = $("msg-notice");
 const noticeChat = $("notice-chat");
@@ -219,6 +224,88 @@ let currentThemeAccent = DEFAULT_THEME;
 let themeSaveTimer = null;
 let themeLocalEditedAt = 0;
 let profileThemeInitialized = false;
+
+// ---------- Стиль интерфейса ----------
+// Храним выбор в localStorage для мгновенного применения и в
+// users/{uid}.uiStyle — чтобы он переезжал между устройствами.
+const UI_STYLE_KEY = "arch_ui_style";
+const UI_STYLES = ["telegram", "material3", "liquid-glass"];
+const UI_STYLE_LABELS = {
+  telegram: "Telegram",
+  material3: "Material 3",
+  "liquid-glass": "Liquid Glass",
+};
+let currentUiStyle = "telegram";
+let uiStyleSaveTimer = null;
+let uiStyleLocalEditedAt = 0;
+let profileStyleInitialized = false;
+
+function normalizeUiStyle(v) {
+  const s = String(v || "").trim();
+  return UI_STYLES.includes(s) ? s : "telegram";
+}
+
+function updateUiStyleUI() {
+  if (uiStyleCurrentLabel) {
+    uiStyleCurrentLabel.textContent = UI_STYLE_LABELS[currentUiStyle] || "";
+  }
+  uiStyleCards.forEach((el) => {
+    const active = el.dataset.uiCard === currentUiStyle;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+function saveUiStyleToProfile(style) {
+  if (!myUid) return;
+  if (uiStyleSaveTimer) clearTimeout(uiStyleSaveTimer);
+  uiStyleSaveTimer = setTimeout(() => {
+    uiStyleSaveTimer = null;
+    setDoc(doc(db, "users", myUid), { uiStyle: normalizeUiStyle(style) }, { merge: true })
+      .catch(() => { /* профиль ещё не создан или нет сети */ });
+  }, 350);
+}
+
+function applyUiStyle(style, opts = {}) {
+  const next = normalizeUiStyle(style);
+  const persist = opts.persist !== false;
+  const syncProfile = opts.syncProfile !== false;
+  currentUiStyle = next;
+  document.documentElement.setAttribute("data-ui-style", next);
+  if (persist) {
+    try { localStorage.setItem(UI_STYLE_KEY, next); } catch (_) { /* приватный режим */ }
+  }
+  updateUiStyleUI();
+  if (syncProfile) saveUiStyleToProfile(next);
+}
+
+function loadStoredUiStyle() {
+  let stored = "";
+  try { stored = localStorage.getItem(UI_STYLE_KEY) || ""; } catch (_) { /* ignore */ }
+  const fromMarkup = document.documentElement.getAttribute("data-ui-style");
+  currentUiStyle = normalizeUiStyle(stored || fromMarkup);
+  document.documentElement.setAttribute("data-ui-style", currentUiStyle);
+  updateUiStyleUI();
+}
+
+// Стиль синхронизируем из профиля так же, как тему: не перетираем
+// только что выбранный пользователем вариант, пока запись не дошла.
+function syncProfileUiStyle() {
+  const remoteRaw = String(myProfile?.uiStyle || "");
+  if (!UI_STYLES.includes(remoteRaw)) return;
+  const justEdited = Date.now() - uiStyleLocalEditedAt < 4000;
+  if (!profileStyleInitialized) {
+    profileStyleInitialized = true;
+    if (!justEdited && remoteRaw !== currentUiStyle) {
+      applyUiStyle(remoteRaw, { persist: true, syncProfile: false });
+    }
+    updateUiStyleUI();
+    return;
+  }
+  if (!justEdited && remoteRaw !== currentUiStyle) {
+    applyUiStyle(remoteRaw, { persist: true, syncProfile: false });
+  }
+}
 
 function normalizeHex(v) {
   const s = String(v || "").trim();
@@ -379,6 +466,7 @@ function loadStoredTheme() {
 }
 
 loadStoredTheme();
+loadStoredUiStyle();
 
 
 const ICON_EDIT = '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg>';
@@ -427,6 +515,21 @@ function isOnline(u) {
   if (!u || !u.online) return false;
   const ls = u.lastSeen || 0;
   return !ls || Date.now() - ls < 3 * 60 * 1000;
+}
+// Конфиденциальность: скрытый lastSeen видят только супер-админы
+// (им он нужен в админ-консоли), остальные — нейтральный статус.
+function isLastSeenHidden(profile) {
+  return !!profile
+    && profile.privacy
+    && profile.privacy.lastSeen === "nobody"
+    && !isSuperAdminUser;
+}
+function profileShowsOnline(profile) {
+  return !isLastSeenHidden(profile) && isOnline(profile);
+}
+function profileStatusText(profile) {
+  if (isLastSeenHidden(profile)) return "был(а) недавно";
+  return isOnline(profile) ? "в сети" : formatRelative(profile?.lastSeen || 0);
 }
 function normalizeProfile(d) {
   const out = { ...d };
@@ -835,6 +938,8 @@ window.addEventListener("arch:unauth", () => {
   firstChatsLoad = true;
   profileThemeInitialized = false;
   themeLocalEditedAt = 0;
+  profileStyleInitialized = false;
+  uiStyleLocalEditedAt = 0;
   setAdminIdentity("");
   stopRestrictionsWatch();
   banScreen?.classList.add("hidden");
@@ -869,6 +974,7 @@ function initProfile(user) {
       myName = user.displayName || "Пользователь";
     }
     syncProfileTheme();
+    syncProfileUiStyle();
     updateMeUI();
     syncAdminAccess();
     maybeShowUsernameBanner();
@@ -1080,7 +1186,7 @@ function renderChats() {
       const p = partnerProfiles.get(other) || {};
       const title = p.displayName || "Пользователь";
       const uname = p.username ? "@" + p.username : "";
-      const online = isOnline(p);
+      const online = profileShowsOnline(p);
       const color = avatarColor(p, other);
       btn.innerHTML = `
         <div style="position:relative;flex-shrink:0">
@@ -1252,7 +1358,7 @@ function updateChatHeader() {
   const p = partnerProfiles.get(other) || {};
   const name = p.displayName || "Пользователь";
   const uname = p.username ? "@" + p.username : "";
-  const status = isOnline(p) ? "в сети" : formatRelative(p.lastSeen);
+  const status = profileStatusText(p);
   setAvatarElement(chatAvatar, p.avatarUrl, name, avatarColor(p, other));
   chatTitle.innerHTML = identityInlineHtml(p, name, { className: "truncate" });
   chatSubtitle.textContent = [uname, status].filter(Boolean).join(" · ");
@@ -1277,7 +1383,7 @@ function setChatBaseSubtitle() {
   const other = currentChatMembers.find((m) => m !== myUid);
   const p = partnerProfiles.get(other) || {};
   const uname = p.username ? "@" + p.username : "";
-  const status = isOnline(p) ? "в сети" : formatRelative(p.lastSeen);
+  const status = profileStatusText(p);
   chatSubtitle.textContent = [uname, status].filter(Boolean).join(" · ");
 }
 
@@ -1510,6 +1616,7 @@ function renderMessages(snap, shouldScroll = true) {
   const canPin = canPinMessages();
   const meta = chatsMap.get(currentChatId) || {};
   const pinnedId = meta.pinnedMessage && meta.pinnedMessage.messageId;
+  let prevSenderId = "";
 
   snap.forEach((d) => {
     const m = d.data();
@@ -1517,6 +1624,7 @@ function renderMessages(snap, shouldScroll = true) {
     messagesCache.set(id, m);
 
     if (m.system) {
+      prevSenderId = "";
       const sysColor = /^#[0-9a-fA-F]{6}$/.test(String(m.systemColor || "")) ? m.systemColor : "#1793d1";
       const sysTime = toMs(m.createdAt) ? formatTime(toMs(m.createdAt)) : "";
       const sysRow = document.createElement("div");
@@ -1570,6 +1678,8 @@ function renderMessages(snap, shouldScroll = true) {
     row.dataset.id = id;
     row.dataset.mine = mine ? "1" : "0";
     row.dataset.createdAt = String(toMs(m.createdAt));
+    if (prevSenderId && prevSenderId === m.senderId) row.classList.add("msg-same-author");
+    prevSenderId = m.senderId || "";
 
     if (mine) {
       const meColor = safeColor(myProfile?.avatarColor, myUid);
@@ -1927,6 +2037,15 @@ function openProfile() {
   showAvatarStatus(profileAvatarStatus, "");
   renderColorSwatches();
   renderThemePresets();
+  updateUiStyleUI();
+  const privacy = myProfile?.privacy || {};
+  if (privacyLastSeen) privacyLastSeen.value = privacy.lastSeen === "nobody" ? "nobody" : "all";
+  if (privacyCalls) {
+    privacyCalls.value = ["all", "contacts", "nobody"].includes(privacy.calls) ? privacy.calls : "all";
+  }
+  if (privacyGroupInvites) {
+    privacyGroupInvites.value = privacy.groupInvites === "nobody" ? "nobody" : "all";
+  }
   updateProfilePreview();
   openModal(profileModal);
   setTimeout(() => profileName.focus(), 50);
@@ -2020,6 +2139,11 @@ async function saveProfile() {
   const prevUsername = myProfile?.username || null;
   const usernameChanged = uname !== prevUsername;
   let claimedNew = false;
+  const privacy = {
+    lastSeen: privacyLastSeen?.value === "nobody" ? "nobody" : "all",
+    calls: ["all", "contacts", "nobody"].includes(privacyCalls?.value) ? privacyCalls.value : "all",
+    groupInvites: privacyGroupInvites?.value === "nobody" ? "nobody" : "all",
+  };
 
   try {
     if (usernameChanged) {
@@ -2048,6 +2172,8 @@ async function saveProfile() {
         avatarColor: pendingAvatarColor,
         avatarUrl: pendingAvatarUrl || "",
         themeColor: currentThemeAccent,
+        uiStyle: currentUiStyle,
+        privacy,
       }, { merge: true });
     } catch (err) {
       if (claimedNew) await releaseUsername(uname, myUid).catch(() => {});
@@ -2063,6 +2189,7 @@ async function saveProfile() {
     } catch (_) { /* ignore */ }
 
     myName = name;
+    myProfile = { ...(myProfile || {}), displayName: name, username: uname, uiStyle: currentUiStyle, privacy };
     updateMeUI();
     closeProfile();
     toast("Профиль", "Изменения сохранены");
@@ -2227,6 +2354,12 @@ profileAvatarInput?.addEventListener("change", onProfileAvatarFile);
 btnProfileRemoveAvatar?.addEventListener("click", removeProfileAvatar);
 themeColorInput?.addEventListener("input", (e) => setThemeFromUser(e.target.value));
 themeColorInput?.addEventListener("change", (e) => setThemeFromUser(e.target.value));
+uiStyleCards.forEach((card) => {
+  card.addEventListener("click", () => {
+    uiStyleLocalEditedAt = Date.now();
+    applyUiStyle(card.dataset.uiCard, { persist: true, syncProfile: true });
+  });
+});
 
 msgNotice.addEventListener("click", handleNoticeClick);
 
