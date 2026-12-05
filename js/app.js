@@ -55,6 +55,15 @@ import {
   registerProfile,
   identityInlineHtml,
 } from "./admin.js";
+import { initMusic, musicCardHtml, playTrack } from "./music.js";
+import { initIsland } from "./island.js";
+import {
+  initNotifications,
+  isChatMuted,
+  notifySystemMessage,
+  updateChatMuteButton,
+  updateNotificationStatus,
+} from "./notifications.js";
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
@@ -667,6 +676,7 @@ function canPinMessages() {
 function messagePreview(m) {
   if (!m) return "";
   if (m.voiceData) return "🎤 Голосовое сообщение";
+  if (m.musicTrack) return "🎵 " + String(m.musicTrack.title || "Трек").slice(0, 120);
   if (m.imageUrl) return "📷 Изображение";
   return String(m.text || "").slice(0, 140);
 }
@@ -1268,6 +1278,7 @@ async function openChat(chatId, type, members) {
   currentChatId = chatId;
   currentChatType = type;
   currentChatMembers = members || [];
+  updateChatMuteButton(chatId);
   const meta = chatsMap.get(chatId);
   if (meta && Array.isArray(meta.members)) currentChatMembers = meta.members;
   chatLastSeen.set(chatId, toMs(meta?.lastMessageAt) || Date.now());
@@ -1295,7 +1306,7 @@ async function openChat(chatId, type, members) {
       snap.docChanges().forEach((ch) => {
         if (ch.type === "added" && document.hidden) {
           const m = ch.doc.data();
-          if (m.senderId !== myUid) playNotifySound();
+          if (m.senderId !== myUid) notifyHiddenMessage(chatId, m);
         }
       });
     }
@@ -1519,6 +1530,7 @@ function closeChatView(chatId) {
   muteBanner?.classList.add("hidden");
   chatLockNote?.classList.add("hidden");
   setCallPeer(null);
+  updateChatMuteButton(null);
   lastMessagesSnap = null;
   messagesList.innerHTML = "";
   messagesCache.clear();
@@ -1548,6 +1560,7 @@ function setMobileChatMode(inChat) {
     btnGroupInfo.classList.add("hidden");
     pinnedBanner?.classList.add("hidden");
     setCallPeer(null);
+    updateChatMuteButton(null);
     editingMessageId = null;
     endReply();
     stopTypingRefresh();
@@ -1647,11 +1660,14 @@ function renderMessages(snap, shouldScroll = true) {
 
     const imgUrl = safeImageUrl(m.imageUrl);
     const voice = voiceHtml(m, id);
+    const musicCard = musicCardHtml(m);
     const content = voice
       ? voice
-      : imgUrl
-        ? `<a href="${escapeHtml(imgUrl)}" target="_blank" rel="noopener noreferrer" class="block rounded-lg overflow-hidden border border-white/10"><img src="${escapeHtml(imgUrl)}" class="block max-h-60 w-auto object-cover" loading="lazy" alt="Изображение"></a>`
-        : `<div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || "")}</div>`;
+      : musicCard
+        ? musicCard
+        : imgUrl
+          ? `<a href="${escapeHtml(imgUrl)}" target="_blank" rel="noopener noreferrer" class="block rounded-lg overflow-hidden border border-white/10"><img src="${escapeHtml(imgUrl)}" class="block max-h-60 w-auto object-cover" loading="lazy" alt="Изображение"></a>`
+          : `<div class="whitespace-pre-wrap break-words">${escapeHtml(m.text || "")}</div>`;
 
     const tick = mine ? '<span class="msg-tick">✓</span>' : "";
     const bubble = `
@@ -1667,7 +1683,7 @@ function renderMessages(snap, shouldScroll = true) {
         <button type="button" class="msg-act-btn act-reply" title="Ответить" aria-label="Ответить">${ICON_REPLY}<span class="msg-act-label">Ответить</span></button>
         <button type="button" class="msg-act-btn act-react" title="Поставить реакцию" aria-label="Поставить реакцию">${ICON_SMILE}</button>
         ${canPin ? `<button type="button" class="msg-act-btn act-pin" title="${pinnedId === id ? "Открепить" : "Закрепить"}" aria-label="${pinnedId === id ? "Открепить" : "Закрепить"}">${ICON_PIN}<span class="msg-act-label">${pinnedId === id ? "Открепить" : "Закрепить"}</span></button>` : ""}
-        ${mine && !imgUrl && !voice ? `<button type="button" class="msg-act-btn act-edit" title="Изменить" aria-label="Изменить">${ICON_EDIT}<span class="msg-act-label">Изменить</span></button>` : ""}
+        ${mine && !imgUrl && !voice && !musicCard ? `<button type="button" class="msg-act-btn act-edit" title="Изменить" aria-label="Изменить">${ICON_EDIT}<span class="msg-act-label">Изменить</span></button>` : ""}
         ${mine ? `<button type="button" class="msg-act-btn danger act-del" title="Удалить" aria-label="Удалить">${ICON_DEL}<span class="msg-act-label">Удалить</span></button>` : ""}
       </div>`;
 
@@ -1726,6 +1742,17 @@ function renderMessages(snap, shouldScroll = true) {
       q.addEventListener("click", (e) => {
         e.stopPropagation();
         jumpToMessage(q.dataset.target);
+      });
+    });
+    row.querySelector(".music-card")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const btn = e.currentTarget;
+      const url = btn.dataset.musicUrl || "";
+      if (!/^https?:\/\//i.test(url)) return;
+      playTrack({
+        title: btn.dataset.musicTitle || "Трек",
+        artist: btn.dataset.musicArtist || "",
+        url,
       });
     });
     row.querySelector(".act-react")?.addEventListener("click", (e) => {
@@ -1806,11 +1833,7 @@ function startReply(messageId) {
   replyingTo = {
     messageId,
     senderName: m.senderId === myUid ? myName : (m.senderName || "Пользователь"),
-    textPreview: m.imageUrl
-      ? "📷 Изображение"
-      : m.voiceData
-        ? "🎤 Голосовое сообщение"
-        : String(m.text || "").slice(0, 140),
+    textPreview: messagePreview(m),
   };
   replyBannerName.textContent = replyingTo.senderName;
   replyBannerText.textContent = replyingTo.textPreview || "Сообщение";
@@ -1870,7 +1893,7 @@ async function handleSend() {
   await sendMessage(text, null);
 }
 
-async function sendMessage(text, imageUrl, voice = null) {
+async function sendMessage(text, imageUrl, voice = null, musicTrack = null) {
   if (!currentChatId) return;
   const blocked = sendBlockedReason();
   if (blocked) {
@@ -1878,6 +1901,14 @@ async function sendMessage(text, imageUrl, voice = null) {
     return;
   }
   const reply = replyingTo ? { ...replyingTo } : null;
+  const trackUrl = musicTrack ? String(musicTrack.url || "") : "";
+  const safeTrack = musicTrack && /^https?:\/\//i.test(trackUrl)
+    ? {
+        title: String(musicTrack.title || "Трек").slice(0, 120),
+        artist: String(musicTrack.artist || "").slice(0, 120),
+        url: trackUrl.slice(0, 2048),
+      }
+    : null;
   try {
     const payload = {
       chatId: currentChatId,
@@ -1892,10 +1923,12 @@ async function sendMessage(text, imageUrl, voice = null) {
       payload.voiceData = voice.dataUrl;
       payload.voiceDuration = Math.max(1, Math.round(Number(voice.duration) || 1));
     }
+    if (safeTrack) payload.musicTrack = safeTrack;
     if (reply) payload.replyTo = reply;
     await addDoc(collection(db, "chats", currentChatId, "messages"), payload);
     await setDoc(doc(db, "chats", currentChatId), {
       lastMessage: text
+        || (safeTrack ? "🎵 " + safeTrack.title : "")
         || (voice ? "Голосовое сообщение" : "")
         || (imageUrl ? "Изображение" : ""),
       lastMessageAt: serverTimestamp(),
@@ -1908,6 +1941,18 @@ async function sendMessage(text, imageUrl, voice = null) {
   } catch (err) {
     toast("Ошибка отправки", err.message);
   }
+}
+
+async function sendMusicTrack(track) {
+  if (!track || !/^https?:\/\//i.test(String(track.url || ""))) {
+    toast("Музыка", "Отправить в чат можно только трек по ссылке.");
+    return;
+  }
+  if (!currentChatId) {
+    toast("Музыка", "Сначала откройте чат, куда отправить трек.");
+    return;
+  }
+  await sendMessage(null, null, null, track);
 }
 
 function startEdit(id, text) {
@@ -2047,6 +2092,7 @@ function openProfile() {
     privacyGroupInvites.value = privacy.groupInvites === "nobody" ? "nobody" : "all";
   }
   updateProfilePreview();
+  updateNotificationStatus();
   openModal(profileModal);
   setTimeout(() => profileName.focus(), 50);
 }
@@ -2200,8 +2246,59 @@ async function saveProfile() {
 }
 
 // ---------- Уведомления ----------
+function chatNotificationMeta(chatId, fallbackName) {
+  const meta = chatsMap.get(chatId) || {};
+  const type = meta.type || (chatId === "general" ? "group" : "dm");
+  const members = Array.isArray(meta.members) ? meta.members : [];
+  const other = members.find((m) => m !== myUid);
+  const partner = other ? (partnerProfiles.get(other) || {}) : {};
+  let title = fallbackName || "";
+  if (!title) {
+    if (isPrivateChat(type)) title = partner.displayName || "Пользователь";
+    else if (chatId === "general") title = "Общий чат";
+    else title = meta.title || "Группа";
+  }
+  return {
+    meta,
+    type,
+    members,
+    other,
+    partner,
+    title,
+    avatarUrl: safeAvatarUrl(partner.avatarUrl || meta.avatarUrl || ""),
+    color: avatarColor(partner, other || chatId),
+  };
+}
+
+// Отправляет уведомление в Dynamic Island и системный Notification.
+// Возвращает false, если чат заглушён (тогда ни звука, ни плашки).
+function pushMessageNotification(chatId, name, preview) {
+  if (!chatId || isChatMuted(chatId)) return false;
+  const info = chatNotificationMeta(chatId, name);
+  const body = String(preview || "").slice(0, 140);
+  window.dispatchEvent(new CustomEvent("arch:notify", {
+    detail: {
+      chatId,
+      chatType: info.type,
+      members: info.members,
+      title: name || info.title,
+      preview: body,
+      avatarUrl: info.avatarUrl,
+      color: info.color,
+    },
+  }));
+  notifySystemMessage({
+    chatId,
+    title: name || info.title,
+    body: body || "Новое сообщение",
+    icon: "./icon.png",
+  });
+  return true;
+}
+
 function notifyNewMessage(chatId, name, preview) {
   const p = String(preview || "");
+  if (!pushMessageNotification(chatId, name, p)) return;
   msgNotice.dataset.chatId = chatId;
   noticeChat.textContent = name + (p ? ` — ${p.length > 30 ? p.slice(0, 30) + "…" : p}` : "");
   msgNotice.classList.remove("opacity-0", "pointer-events-none");
@@ -2210,13 +2307,35 @@ function notifyNewMessage(chatId, name, preview) {
   noticeTimer = setTimeout(() => msgNotice.classList.add("opacity-0", "pointer-events-none"), 6000);
 }
 
+// Новое сообщение в открытом, но свёрнутом чате: системное уведомление
+// и карточка в острове, без нижней плашки.
+function notifyHiddenMessage(chatId, m) {
+  if (!m || m.senderId === myUid) return;
+  const info = chatNotificationMeta(chatId);
+  const name = m.senderName || info.title;
+  if (pushMessageNotification(chatId, name, messagePreview(m))) playNotifySound();
+}
+
+function openChatFromNotification(detail) {
+  const d = detail || {};
+  const id = d.chatId;
+  if (!id) return;
+  if (id === "general") {
+    openChat("general", "group");
+    return;
+  }
+  const c = chatsMap.get(id);
+  if (c) {
+    openChat(c.id, isPrivateChat(c.type) ? "dm" : "group", c.members || []);
+  } else {
+    openChat(id, d.chatType === "group" ? "group" : "dm", Array.isArray(d.members) ? d.members : []);
+  }
+}
+
 function handleNoticeClick() {
   const id = msgNotice.dataset.chatId;
   const c = chatsMap.get(id);
-  if (c) {
-    if (c.id === "general") openChat("general", "group");
-    else openChat(c.id, isPrivateChat(c.type) ? "dm" : "group", c.members || []);
-  }
+  if (c) openChatFromNotification({ chatId: id, chatType: c.type, members: c.members });
   msgNotice.classList.add("opacity-0", "pointer-events-none");
 }
 
@@ -2242,6 +2361,7 @@ function resetUI() {
   muteBanner?.classList.add("hidden");
   chatLockNote?.classList.add("hidden");
   setCallPeer(null);
+  updateChatMuteButton(null);
   lastMessagesSnap = null;
   editingMessageId = null;
   replyingTo = null;
@@ -2384,6 +2504,22 @@ window.addEventListener("resize", () => {
       navRail.classList.remove("hidden");
     }
   }
+});
+
+initIsland({
+  onOpenChat: (detail) => openChatFromNotification(detail),
+  toast: (title, body) => toast(title, body),
+});
+
+initMusic({
+  onSendToChat: (track) => sendMusicTrack(track),
+  toast: (title, body) => toast(title, body),
+});
+
+initNotifications({
+  getCurrentChatId: () => currentChatId,
+  onOpenChat: (chatId) => openChatFromNotification({ chatId }),
+  toast: (title, body) => toast(title, body),
 });
 
 initVoice({

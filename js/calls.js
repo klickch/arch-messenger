@@ -202,6 +202,15 @@ function showIncoming(data) {
   if (incomingName) incomingName.textContent = name;
   if (incomingType) incomingType.textContent = data.withVideo ? "Видеозвонок" : "Аудиозвонок";
   setAvatarElement(incomingAvatar, data.callerAvatar, name, safeColor(data.callerColor, data.callerId));
+  window.dispatchEvent(new CustomEvent("arch:call-incoming", {
+    detail: {
+      name,
+      callerName: name,
+      withVideo: !!data.withVideo,
+      avatarUrl: data.callerAvatar || "",
+      color: safeColor(data.callerColor, data.callerId),
+    },
+  }));
   openModal(incomingModal);
   startRingtone();
   if (incomingTimer) clearTimeout(incomingTimer);
@@ -224,6 +233,7 @@ function hideIncoming() {
   }
   closeModal(incomingModal);
   stopRingtone();
+  window.dispatchEvent(new CustomEvent("arch:call-incoming-dismiss"));
 }
 
 // ---------- Рингтон (Web Audio API) ----------
@@ -286,6 +296,16 @@ function showActiveUI(name, withVideo, color, avatarUrl) {
   btnCam?.setAttribute("title", "Выключить камеру");
   if (callTimerEl) callTimerEl.textContent = "00:00";
   setStatus("Соединение…");
+  window.dispatchEvent(new CustomEvent("arch:call-active", {
+    detail: {
+      name: name || "Пользователь",
+      withVideo: !!withVideo,
+      color: color || "#2b5278",
+      avatarUrl: avatarUrl || "",
+      startedAt: 0,
+      muted: false,
+    },
+  }));
 }
 
 function hideActiveUI() {
@@ -320,6 +340,13 @@ function startTimer() {
   callStartedAt = Date.now();
   updateTimer();
   timerId = setInterval(updateTimer, 1000);
+  const track = localStream ? localStream.getAudioTracks()[0] : null;
+  window.dispatchEvent(new CustomEvent("arch:call-connected", {
+    detail: {
+      startedAt: callStartedAt,
+      muted: track ? !track.enabled : false,
+    },
+  }));
 }
 
 function markConnected() {
@@ -549,6 +576,7 @@ function cleanupCall(playEnded = false) {
   pendingCandidates = [];
   hideActiveUI();
   hideIncoming();
+  window.dispatchEvent(new CustomEvent("arch:call-ended"));
 }
 
 function finishLocal(message) {
@@ -706,6 +734,19 @@ export function disposeCalls() {
   peer = null;
 }
 
+// Публичные обёртки для Dynamic Island (js/island.js).
+export async function acceptIncomingCall() {
+  return acceptIncoming();
+}
+
+export async function rejectIncomingCall() {
+  return rejectIncoming();
+}
+
+export function toggleCallMic() {
+  toggleMic();
+}
+
 // ---------- Принятие / отклонение ----------
 async function acceptIncoming() {
   const call = incoming;
@@ -763,6 +804,9 @@ function toggleMic() {
   btnMic?.setAttribute("aria-pressed", String(!track.enabled));
   btnMic?.setAttribute("title", track.enabled ? "Выключить микрофон" : "Включить микрофон");
   playMuteToggle(!track.enabled);
+  window.dispatchEvent(new CustomEvent("arch:call-muted", {
+    detail: { muted: !track.enabled },
+  }));
 }
 
 function toggleCam() {
@@ -782,6 +826,11 @@ btnReject?.addEventListener("click", rejectIncoming);
 btnMic?.addEventListener("click", toggleMic);
 btnCam?.addEventListener("click", toggleCam);
 btnEnd?.addEventListener("click", () => endCall());
+
+// Кнопка завершения звонка в Dynamic Island.
+window.addEventListener("arch:call-hangup-request", () => {
+  endCall();
+});
 
 // Горячая клавиша M — мгновенный мут микрофона во время звонка.
 document.addEventListener("keydown", (e) => {

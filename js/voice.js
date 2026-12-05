@@ -57,6 +57,14 @@ function setRecordingUI(active) {
     if (timer) timer.textContent = "0:00";
   }
   cfg.onStateChange(!!active);
+  // Dynamic Island: показывает запись голосового как «активный звонок».
+  if (active) {
+    window.dispatchEvent(new CustomEvent("arch:recording-started", {
+      detail: { startedAt },
+    }));
+  } else {
+    window.dispatchEvent(new CustomEvent("arch:recording-ended"));
+  }
 }
 
 function updateRecordingTimer() {
@@ -206,6 +214,10 @@ export function initVoice(options = {}) {
   $("btn-mic")?.addEventListener("click", toggleRecording);
   $("btn-stop-voice")?.addEventListener("click", () => stopRecording(true));
   $("btn-cancel-voice")?.addEventListener("click", cancelRecording);
+
+  // Кнопки Dynamic Island: завершить запись с отправкой / отменить.
+  window.addEventListener("arch:recording-stop-request", () => stopRecording(true));
+  window.addEventListener("arch:recording-cancel-request", () => stopRecording(false));
 
   window.addEventListener("beforeunload", () => {
     if (recorder) stopRecording(false);

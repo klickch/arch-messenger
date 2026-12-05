@@ -68,6 +68,21 @@ service cloud.firestore {
         && (mode != 'contacts' || hasDirectChat(calleeId));
     }
 
+    // Трек, прикреплённый к сообщению: только ссылка http(s) и короткие
+    // подписи. Само аудио не хранится в Firestore.
+    function validMusicTrack(d) {
+      if (!d.keys().hasAny(['musicTrack'])) return true;
+      let t = d.get('musicTrack', {});
+      return t is map
+        && t.get('title', '') is string
+        && t.get('artist', '') is string
+        && t.get('url', '') is string
+        && t.get('title', '').size() <= 120
+        && t.get('artist', '').size() <= 120
+        && t.get('url', '').matches('^https?://')
+        && t.get('url', '').size() <= 2048;
+    }
+
     // Профили: авторизованный пользователь может прочитать конкретный
     // документ (get). Список users доступен только супер-админу
     // (команды online/stats). Обычный пользователь не может менять
@@ -79,6 +94,12 @@ service cloud.firestore {
       }
       // uiStyle и privacy — обычные пользовательские настройки, не служебные.
       // Проверяем только допустимые значения, чтобы не хранить мусор.
+      // playlists — ссылочные музыкальные плейлисты; ограничиваем размер
+      // списка, чтобы документ не разросся выше лимита Firestore.
+      function validPlaylists() {
+        let list = request.resource.data.get('playlists', []);
+        return list is list && list.size() <= 50;
+      }
       function validProfilePrefs() {
         let d = request.resource.data;
         let p = d.get('privacy', {});
@@ -86,7 +107,8 @@ service cloud.firestore {
           && p is map
           && p.get('lastSeen', 'all') in ['all', 'nobody']
           && p.get('calls', 'all') in ['all', 'contacts', 'nobody']
-          && p.get('groupInvites', 'all') in ['all', 'nobody'];
+          && p.get('groupInvites', 'all') in ['all', 'nobody']
+          && validPlaylists();
       }
       allow get: if request.auth != null;
       allow list: if isSuperAdmin();
@@ -289,6 +311,7 @@ service cloud.firestore {
       allow read: if isChatMember(chatId) || isSuperAdmin();
       allow create: if request.auth != null
         && request.auth.uid == request.resource.data.senderId
+        && validMusicTrack(request.resource.data)
         && (
           isSuperAdmin()
           || (
@@ -299,6 +322,7 @@ service cloud.firestore {
         );
       allow update: if request.auth != null
         && isChatMember(chatId)
+        && request.resource.data.get('musicTrack', null) == resource.data.get('musicTrack', null)
         && (
           (
             request.auth.uid == resource.data.senderId

@@ -1,4 +1,4 @@
-const CACHE_NAME = "archmessenger-v10";
+const CACHE_NAME = "archmessenger-v11";
 const ASSETS = [
   "./",
   "./index.html",
@@ -13,6 +13,9 @@ const ASSETS = [
   "./js/groups.js",
   "./js/voice.js",
   "./js/admin.js",
+  "./js/music.js",
+  "./js/island.js",
+  "./js/notifications.js",
   "./js/app.js",
   "https://cdn.tailwindcss.com",
   "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap",
